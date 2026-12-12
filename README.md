@@ -17,7 +17,7 @@ GitHub's own examples and of what real GitHub sent when recorded (`fixtures_test
 Part 2 (Actions and faults) is not started: workflows don't run, `workflow_dispatch` only records the
 request and makes a queued run, and there are no faults or seeded scheduler yet.
 
-Needs Go 1.26+ and git 2.40+ (for `merge-tree --merge-base`).
+Needs Go 1.27.5+ and git 2.40+ (for `merge-tree --merge-base`).
 
 ## In Go tests
 
