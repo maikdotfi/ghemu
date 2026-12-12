@@ -232,6 +232,8 @@ func (e *Emulator) issueJSON(r *repo, iss *issue) obj {
 			"diff_url": pu + ".diff", "patch_url": pu + ".patch", "merged_at": tsp(p.mergedAt),
 		}
 		o["draft"] = p.draft
+	} else {
+		o["draft"] = false
 	}
 	return o
 }
@@ -364,7 +366,7 @@ func (e *Emulator) fileJSON(r *repo, headSHA string, f fileChange) obj {
 func (e *Emulator) actionsAppJSON() obj {
 	return obj{
 		"id": 15368, "slug": "github-actions", "node_id": "MDM6QXBwMTUzNjg=", "client_id": "Iv1.actions",
-		"owner": obj{"login": "github", "id": 9919, "type": "Organization"}, "name": "GitHub Actions",
+		"owner": e.userJSON(&user{id: 9919, login: "github", typ: "Organization"}), "name": "GitHub Actions",
 		"description": "Automate your workflow from idea to production", "external_url": e.html() + "/features/actions",
 		"html_url": e.html() + "/apps/github-actions", "created_at": "2018-07-30T09:30:17Z", "updated_at": "2019-12-10T19:04:12Z",
 		"permissions": obj{"actions": "write", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"},
@@ -462,7 +464,7 @@ func (e *Emulator) runJSON(r *repo, ru *run) obj {
 func (e *Emulator) minimalRepoJSON(r *repo) obj {
 	full := e.repoJSON(r)
 	for _, k := range []string{
-		"created_at", "updated_at", "pushed_at", "git_url", "ssh_url", "clone_url", "svn_url", "homepage", "size",
+		"created_at", "updated_at", "pushed_at", "clone_url", "svn_url", "homepage", "size",
 		"stargazers_count", "watchers_count", "language", "has_issues", "has_projects", "has_downloads", "has_wiki",
 		"has_pages", "has_discussions", "forks_count", "mirror_url", "archived", "disabled", "open_issues_count",
 		"license", "allow_forking", "is_template", "web_commit_signoff_required", "topics", "visibility", "forks",

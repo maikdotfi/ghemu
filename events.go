@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -127,7 +126,6 @@ func (e *Emulator) JobEnv(repo string, runID int64, eventPath string) ([]string,
 		"GITHUB_WORKFLOW_REF=" + full + "/" + ru.path + "@refs/heads/" + ru.headBranch,
 		"GITHUB_ACTOR=" + ru.actor.login,
 		"GITHUB_TRIGGERING_ACTOR=" + ru.actor.login,
-		"GITHUB_WORKSPACE=" + filepath.Dir(eventPath),
 	}
 	e.mu.Unlock()
 	tok, err := e.WorkflowToken(full, runID, nil)

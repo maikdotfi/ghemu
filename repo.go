@@ -230,6 +230,9 @@ type CommitOptions struct {
 // pushed it with git: an open PR from that branch gets the commit as its
 // head. It returns the commit's sha.
 func (e *Emulator) Commit(repo, login string, opts CommitOptions) (string, error) {
+	if opts.Branch == "" {
+		return "", fmt.Errorf("ghemu: a commit needs a branch")
+	}
 	r, err := e.lookupRepo(repo)
 	if err != nil {
 		return "", err

@@ -1,0 +1,232 @@
+package ghemu_test
+
+// ghemu's output must have every field GitHub's has, with the same JSON
+// type. The fixtures in testdata/fixtures are GitHub's own examples (see
+// testdata/fixtures/README.md); values differ, shapes must not.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/maikdotfi/ghemu"
+)
+
+// ignored are fields ghemu leaves out on purpose, by path suffix.
+var ignored = []string{
+	// Webhook deliveries to an App carry its installation; GITHUB_EVENT_PATH
+	// payloads do not.
+	"installation",
+	// Forks and templates: ghemu has neither.
+	"template_repository", "parent", "source",
+	// Enterprise-only or preview fields some examples carry.
+	"enterprise", "security_and_analysis",
+	// Labels: archived labels are a preview.
+	"archived_at", "archived_by",
+	// Teams and milestones are never set by ghemu (null where GitHub has one).
+	"milestone.creator",
+}
+
+// dataOnly are objects whose keys are data, not shape: only their type is
+// compared.
+var dataOnly = []string{"inputs", "client_payload", "permissions", "check_runs[].app.permissions"}
+
+func isIgnored(path string) bool {
+	for _, s := range dataOnly {
+		if strings.HasPrefix(path, s+".") {
+			return true
+		}
+	}
+	for _, s := range ignored {
+		if path == s || strings.HasSuffix(path, "."+s) {
+			return true
+		}
+	}
+	return false
+}
+
+// shapeDiff lists the fields of want missing from got, and fields whose JSON
+// types differ. null on either side matches anything.
+func shapeDiff(path string, want, got any, out *[]string) {
+	if want == nil || got == nil || isIgnored(strings.TrimPrefix(path, ".")) {
+		return
+	}
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			*out = append(*out, fmt.Sprintf("%s: object, got %T", path, got))
+			return
+		}
+		keys := make([]string, 0, len(w))
+		for k := range w {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			p := path + "." + k
+			if isIgnored(strings.TrimPrefix(p, ".")) {
+				continue
+			}
+			gv, ok := g[k]
+			if !ok {
+				*out = append(*out, "missing "+p)
+				continue
+			}
+			shapeDiff(p, w[k], gv, out)
+		}
+	case []any:
+		g, ok := got.([]any)
+		if !ok {
+			*out = append(*out, fmt.Sprintf("%s: array, got %T", path, got))
+			return
+		}
+		if len(w) > 0 && len(g) > 0 {
+			shapeDiff(path+"[]", w[0], g[0], out)
+		}
+	default:
+		if fmt.Sprintf("%T", want) != fmt.Sprintf("%T", got) {
+			*out = append(*out, fmt.Sprintf("%s: %T, got %T", path, want, got))
+		}
+	}
+}
+
+func checkShape(t *testing.T, fixture string, got []byte) {
+	t.Helper()
+	wb, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, g any
+	if err := json.Unmarshal(wb, &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("%s: %v: %s", fixture, err, got)
+	}
+	var diffs []string
+	shapeDiff("", want, g, &diffs)
+	if len(diffs) > 0 {
+		t.Errorf("%s: ghemu's shape differs from GitHub's:\n  %s", fixture, strings.Join(diffs, "\n  "))
+	}
+}
+
+func lastEvent(t *testing.T, w *world, name, action string) ghemu.Event {
+	t.Helper()
+	evs := w.emu.Events(0)
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Name == name && evs[i].Action == action {
+			return evs[i]
+		}
+	}
+	t.Fatalf("no %s.%s event", name, action)
+	return ghemu.Event{}
+}
+
+func TestWebhookShapes(t *testing.T) {
+	w := newWorld(t)
+	n, _ := w.alice.OpenIssue(repoName, "Issue", "body")
+	w.alice.AddLabels(repoName, n, "TODO")
+	w.alice.RemoveLabel(repoName, n, "TODO")
+	w.alice.Comment(repoName, n, "a comment")
+	w.alice.Close(repoName, n)
+	w.alice.Reopen(repoName, n)
+
+	pr, sha := w.openPR("feature", map[string]string{"f.txt": "f\n"})
+	w.alice.AddLabels(repoName, pr, "sofa:implement")
+	w.alice.RemoveLabel(repoName, pr, "sofa:implement")
+	w.alice.Commit(repoName, ghemu.CommitOptions{Branch: "feature", Files: map[string]string{"g.txt": "g\n"}})
+	_ = sha
+	if _, err := w.alice.Merge(repoName, pr, "squash"); err != nil {
+		t.Fatal(err)
+	}
+	gh, _ := w.emu.WorkflowToken(repoName, 1, nil)
+	w.wantStatus(w.call("POST", "/repos/"+repoName+"/actions/workflows/sofa-step.yml/dispatches", gh,
+		map[string]any{"ref": "main", "inputs": map[string]any{"run": "r", "step": "s", "attempt": "1"}}), 204)
+	pat := w.emu.PersonalToken("alice", "")
+	w.wantStatus(w.call("POST", "/repos/"+repoName+"/dispatches", pat,
+		map[string]any{"event_type": "implement", "client_payload": map[string]any{"issue": 1}}), 204)
+
+	for fixture, ev := range map[string][2]string{
+		"webhooks/issues.opened.json":            {"issues", "opened"},
+		"webhooks/issues.labeled.json":           {"issues", "labeled"},
+		"webhooks/issues.unlabeled.json":         {"issues", "unlabeled"},
+		"webhooks/issues.reopened.json":          {"issues", "reopened"},
+		"webhooks/issue_comment.created.json":    {"issue_comment", "created"},
+		"webhooks/issue_comment.created.1.json":  {"issue_comment", "created"},
+		"webhooks/pull_request.opened.json":      {"pull_request", "opened"},
+		"webhooks/pull_request.labeled.json":     {"pull_request", "labeled"},
+		"webhooks/pull_request.unlabeled.json":   {"pull_request", "unlabeled"},
+		"webhooks/pull_request.synchronize.json": {"pull_request", "synchronize"},
+		"webhooks/pull_request.closed.json":      {"pull_request", "closed"},
+		"webhooks/workflow_dispatch.json":        {"workflow_dispatch", ""},
+		"webhooks/repository_dispatch.json":      {"repository_dispatch", "implement"},
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			checkShape(t, fixture, lastEvent(t, w, ev[0], ev[1]).Payload)
+		})
+	}
+}
+
+func TestRESTShapes(t *testing.T) {
+	w := newWorld(t, func(_ *ghemu.Options, ro *ghemu.RepoOptions) { ro.RequiredChecks = []string{"ci"} })
+	n, _ := w.alice.OpenIssue(repoName, "Issue", "body", "bug")
+	pr, sha := w.openPR("feature", map[string]string{"f.txt": "f\n"})
+	w.alice.AddLabels(repoName, pr, "sofa:implement")
+	w.emu.SetStatus(repoName, sha, ghemu.Status{Context: "ext", State: "success", Description: "ok", TargetURL: "https://ci.example/1"})
+	gh, _ := w.emu.WorkflowToken(repoName, 1, nil)
+	w.wantStatus(w.call("POST", "/repos/"+repoName+"/actions/workflows/sofa-step.yml/dispatches", gh,
+		map[string]any{"ref": "main", "inputs": map[string]any{"run": "r", "step": "s", "attempt": "1"}}), 204)
+	runID := w.emu.Dispatches(repoName)[0].RunID
+	jwt, _ := ghemu.SignAppJWT(w.app.ID, w.app.PrivateKeyPEM, w.clock.Now())
+	base := "/repos/" + repoName
+
+	get := func(path, tok string, status int) []byte {
+		r := w.call("GET", path, tok, nil)
+		w.wantStatus(r, status)
+		return r.body
+	}
+	post := func(method, path, tok string, body any, status int) []byte {
+		r := w.call(method, path, tok, body)
+		w.wantStatus(r, status)
+		return r.body
+	}
+	shapes := []struct {
+		fixture string
+		body    func() []byte
+	}{
+		{"rest/repository.json", func() []byte { return get(base, w.token, 200) }},
+		{"rest/installation.json", func() []byte { return get(base+"/installation", jwt, 200) }},
+		{"rest/installation-token.json", func() []byte {
+			return post("POST", "/app/installations/"+itoa(w.instID)+"/access_tokens", jwt, map[string]any{"repositories": []string{"sopiix"}}, 201)
+		}},
+		// GitHub's example issue is a PR's.
+		{"rest/issue.json", func() []byte { return get(base+"/issues/"+itoa(int64(pr)), w.token, 200) }},
+		{"rest/labels.json", func() []byte {
+			return post("POST", base+"/issues/"+itoa(int64(n))+"/labels", w.token, map[string]any{"labels": []string{"x"}}, 200)
+		}},
+		{"rest/issue-comment.json", func() []byte {
+			return post("POST", base+"/issues/"+itoa(int64(n))+"/comments", w.token, map[string]any{"body": "hi"}, 201)
+		}},
+		{"rest/pulls-list.json", func() []byte { return get(base+"/pulls?head=kiesit:feature&state=all", w.token, 200) }},
+		{"rest/pull-request.json", func() []byte { return get(base+"/pulls/"+itoa(int64(pr)), w.token, 200) }},
+		{"rest/pull-files.json", func() []byte { return get(base+"/pulls/"+itoa(int64(pr))+"/files", w.token, 200) }},
+		{"rest/check-runs.json", func() []byte { return get(base+"/commits/"+sha+"/check-runs", w.token, 200) }},
+		{"rest/combined-status.json", func() []byte { return get(base+"/commits/"+sha+"/status", w.token, 200) }},
+		{"rest/workflow-run.json", func() []byte { return get(base+"/actions/runs/"+itoa(runID), gh, 200) }},
+		{"rest/collaborator-permission.json", func() []byte {
+			return get(base+"/collaborators/alice/permission", w.token, 200)
+		}},
+		{"rest/pull-merge.json", func() []byte {
+			w.emu.CompleteChecks(repoName, sha, "success")
+			return post("PUT", base+"/pulls/"+itoa(int64(pr))+"/merge", w.token, map[string]any{"sha": sha}, 200)
+		}},
+	}
+	for _, s := range shapes {
+		t.Run(s.fixture, func(t *testing.T) { checkShape(t, s.fixture, s.body()) })
+	}
+}
