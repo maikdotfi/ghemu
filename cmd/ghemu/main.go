@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -34,13 +35,23 @@ func main() {
 			os.Exit(1)
 		}
 	case "version":
-		fmt.Println(ghemu.Version)
+		fmt.Println(version())
 	case "help", "-h", "--help":
 		usage()
 	default:
 		usage()
 		os.Exit(2)
 	}
+}
+
+// version is the module version the go command stamped into the binary: the
+// tag for "go install ...@v0.1.0" or a "go build" on a tagged commit, a
+// pseudo-version (with +dirty for uncommitted changes) elsewhere in a checkout.
+func version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+		return bi.Main.Version
+	}
+	return "(devel)"
 }
 
 func usage() {
@@ -116,7 +127,7 @@ func serve(args []string) error {
 			return fmt.Errorf("setup %s: %w", *setupFile, err)
 		}
 	}
-	fmt.Printf("ghemu %s\n  web and git  %s\n  REST API     %s\n  control API  %s/_ghemu/\n", ghemu.Version, base, emu.APIURL(), base)
+	fmt.Printf("ghemu %s\n  web and git  %s\n  REST API     %s\n  control API  %s/_ghemu/\n", version(), base, emu.APIURL(), base)
 
 	srv := &http.Server{Handler: emu.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	errc := make(chan error, 1)
