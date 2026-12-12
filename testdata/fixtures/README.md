@@ -29,13 +29,9 @@ Not recorded: `installation.json` and `installation-token.json`, which need the 
 a merge refused while checks are pending (`405`), which needs branch protection or a ruleset, and
 GitHub Free has neither on private repos.
 
-What real GitHub does that Sofa's spec (`docs/github.md`) doesn't say:
-
-- **A stranger's permission is not a `404`.** For a user who exists but isn't a collaborator,
-  `GET /collaborators/{user}/permission` answers `200` with `"permission": "none"`
-  (`recorded/rest/collaborator-permission-stranger.json`). Acceptance scenario 11 and ghemu still say
-  `404`, and this fixture is not checked, until the spec is corrected.
-- Error bodies carry `"status"` as a string, besides `message` and `documentation_url`.
+Real GitHub answers `200` with `"permission": "none"` for a user who exists but isn't a collaborator
+(`recorded/rest/collaborator-permission-stranger.json`), not `404`. Sofa's spec said `404` until this
+was recorded, and now matches.
 
 ### Recording again
 

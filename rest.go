@@ -377,11 +377,10 @@ func (e *Emulator) getPermission(c *call) (int, any, *Error) {
 	if u == nil {
 		return 0, nil, &Error{Status: http.StatusNotFound, Message: c.r.PathValue("user") + " is not a user"}
 	}
-	role, ok := c.repo.collaborators[strings.ToLower(u.login)]
-	if !ok {
-		return 0, nil, errNotFound
-	}
-	legacy := map[string]string{"admin": "admin", "maintain": "write", "write": "write", "triage": "read", "read": "read"}[role]
+	// A user who isn't a collaborator is 200 with permission "none" and
+	// role_name "", as on real GitHub.
+	role := c.repo.collaborators[strings.ToLower(u.login)]
+	legacy := map[string]string{"admin": "admin", "maintain": "write", "write": "write", "triage": "read", "read": "read", "": "none"}[role]
 	uj := e.userJSON(u).(obj)
 	lvl := collaboratorLevels[role]
 	uj["permissions"] = obj{"admin": lvl >= 5, "maintain": lvl >= 4, "push": lvl >= 3, "triage": lvl >= 2, "pull": lvl >= 1}

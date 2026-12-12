@@ -535,7 +535,8 @@ func TestAcceptance10Dispatch(t *testing.T) {
 	}
 }
 
-// 11. A collaborator's permission is write; a stranger's is 404.
+// 11. A collaborator's permission is write; a user who isn't a collaborator
+// gets 200 with permission none; a user who doesn't exist gets 404.
 func TestAcceptance11CollaboratorPermission(t *testing.T) {
 	w := newWorld(t)
 	w.emu.CreateUser("mallory")
@@ -547,7 +548,10 @@ func TestAcceptance11CollaboratorPermission(t *testing.T) {
 	if p.Permission != "write" || p.User.Login != "alice" {
 		t.Fatalf("permission %+v", p)
 	}
-	w.wantStatus(w.call("GET", "/repos/"+repoName+"/collaborators/mallory/permission", w.token, nil), 404)
+	w.mustJSON(w.call("GET", "/repos/"+repoName+"/collaborators/mallory/permission", w.token, nil), 200, &p)
+	if p.Permission != "none" || p.User.Login != "mallory" {
+		t.Fatalf("stranger's permission %+v", p)
+	}
 	w.wantStatus(w.call("GET", "/repos/"+repoName+"/collaborators/nobody/permission", w.token, nil), 404)
 	if err := w.emu.SetCollaborator(repoName, "mallory", "admin"); err != nil {
 		t.Fatal(err)

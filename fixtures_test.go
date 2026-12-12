@@ -246,6 +246,10 @@ func TestRESTShapes(t *testing.T) {
 		{"rest/collaborator-permission.json", func() []byte {
 			return get(base+"/collaborators/alice/permission", w.token, 200)
 		}},
+		{"rest/collaborator-permission-stranger.json", func() []byte {
+			w.emu.CreateUser("mallory")
+			return get(base+"/collaborators/mallory/permission", w.token, 200)
+		}},
 		{"rest/pull-merge.json", func() []byte {
 			w.emu.CompleteChecks(repoName, sha, "success")
 			return post("PUT", base+"/pulls/"+itoa(int64(pr))+"/merge", w.token, map[string]any{"sha": sha}, 200)
