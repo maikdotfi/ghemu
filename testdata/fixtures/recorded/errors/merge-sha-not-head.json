@@ -1,0 +1,8 @@
+{
+  "status": 409,
+  "body": {
+    "message": "Head branch was modified. Review and try the merge again.",
+    "documentation_url": "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request",
+    "status": "409"
+  }
+}

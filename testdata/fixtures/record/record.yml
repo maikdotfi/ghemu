@@ -1,0 +1,27 @@
+# Copied to .github/workflows/record.yml in the scratch repo by record.sh.
+# Saves the payload GitHub writes to GITHUB_EVENT_PATH as an artifact named
+# <event>.<action>.
+name: record
+on:
+  issues:
+    types: [opened, labeled, unlabeled, closed, reopened]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [opened, labeled, unlabeled, synchronize, closed]
+  workflow_dispatch:
+    inputs:
+      run: {type: string, required: true}
+      step: {type: string, required: true}
+      attempt: {type: string, required: true}
+  repository_dispatch:
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cp "$GITHUB_EVENT_PATH" event.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event_name }}.${{ github.event.action }}.${{ github.run_id }}
+          path: event.json
+          retention-days: 7

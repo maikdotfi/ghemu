@@ -95,23 +95,38 @@ func shapeDiff(path string, want, got any, out *[]string) {
 	}
 }
 
+// checkShape checks got against GitHub's example for fixture, and against the
+// payload or response recorded from real GitHub (testdata/fixtures/recorded)
+// when there is one. A fixture that is only recorded has no example.
 func checkShape(t *testing.T, fixture string, got []byte) {
 	t.Helper()
-	wb, err := os.ReadFile(filepath.Join("testdata", "fixtures", fixture))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want, g any
-	if err := json.Unmarshal(wb, &want); err != nil {
-		t.Fatal(err)
-	}
+	var g any
 	if err := json.Unmarshal(got, &g); err != nil {
 		t.Fatalf("%s: %v: %s", fixture, err, got)
 	}
-	var diffs []string
-	shapeDiff("", want, g, &diffs)
-	if len(diffs) > 0 {
-		t.Errorf("%s: ghemu's shape differs from GitHub's:\n  %s", fixture, strings.Join(diffs, "\n  "))
+	found := false
+	for _, dir := range []string{"", "recorded"} {
+		path := filepath.Join("testdata", "fixtures", dir, fixture)
+		wb, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = true
+		var want any
+		if err := json.Unmarshal(wb, &want); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		var diffs []string
+		shapeDiff("", want, g, &diffs)
+		if len(diffs) > 0 {
+			t.Errorf("%s: ghemu's shape differs from GitHub's:\n  %s", path, strings.Join(diffs, "\n  "))
+		}
+	}
+	if !found {
+		t.Fatalf("no fixture %s", fixture)
 	}
 }
 
@@ -133,12 +148,14 @@ func TestWebhookShapes(t *testing.T) {
 	w.alice.AddLabels(repoName, n, "TODO")
 	w.alice.RemoveLabel(repoName, n, "TODO")
 	w.alice.Comment(repoName, n, "a comment")
+	issueComment := lastEvent(t, w, "issue_comment", "created")
 	w.alice.Close(repoName, n)
 	w.alice.Reopen(repoName, n)
 
 	pr, sha := w.openPR("feature", map[string]string{"f.txt": "f\n"})
 	w.alice.AddLabels(repoName, pr, "sofa:implement")
 	w.alice.RemoveLabel(repoName, pr, "sofa:implement")
+	w.alice.Comment(repoName, pr, "/sofa retry")
 	w.alice.Commit(repoName, ghemu.CommitOptions{Branch: "feature", Files: map[string]string{"g.txt": "g\n"}})
 	_ = sha
 	if _, err := w.alice.Merge(repoName, pr, "squash"); err != nil {
@@ -151,13 +168,17 @@ func TestWebhookShapes(t *testing.T) {
 	w.wantStatus(w.call("POST", "/repos/"+repoName+"/dispatches", pat,
 		map[string]any{"event_type": "implement", "client_payload": map[string]any{"issue": 1}}), 204)
 
+	t.Run("webhooks/issue_comment.created.json", func(t *testing.T) {
+		checkShape(t, "webhooks/issue_comment.created.json", issueComment.Payload)
+	})
 	for fixture, ev := range map[string][2]string{
 		"webhooks/issues.opened.json":            {"issues", "opened"},
 		"webhooks/issues.labeled.json":           {"issues", "labeled"},
 		"webhooks/issues.unlabeled.json":         {"issues", "unlabeled"},
 		"webhooks/issues.reopened.json":          {"issues", "reopened"},
-		"webhooks/issue_comment.created.json":    {"issue_comment", "created"},
+		"webhooks/issues.closed.json":            {"issues", "closed"},
 		"webhooks/issue_comment.created.1.json":  {"issue_comment", "created"},
+		"webhooks/issue_comment.created.pr.json": {"issue_comment", "created"},
 		"webhooks/pull_request.opened.json":      {"pull_request", "opened"},
 		"webhooks/pull_request.labeled.json":     {"pull_request", "labeled"},
 		"webhooks/pull_request.unlabeled.json":   {"pull_request", "unlabeled"},
@@ -184,6 +205,7 @@ func TestRESTShapes(t *testing.T) {
 	runID := w.emu.Dispatches(repoName)[0].RunID
 	jwt, _ := ghemu.SignAppJWT(w.app.ID, w.app.PrivateKeyPEM, w.clock.Now())
 	base := "/repos/" + repoName
+	branches, _ := w.emu.Branches(repoName)
 
 	get := func(path, tok string, status int) []byte {
 		r := w.call("GET", path, tok, nil)
@@ -217,6 +239,9 @@ func TestRESTShapes(t *testing.T) {
 		{"rest/pull-files.json", func() []byte { return get(base+"/pulls/"+itoa(int64(pr))+"/files", w.token, 200) }},
 		{"rest/check-runs.json", func() []byte { return get(base+"/commits/"+sha+"/check-runs", w.token, 200) }},
 		{"rest/combined-status.json", func() []byte { return get(base+"/commits/"+sha+"/status", w.token, 200) }},
+		{"rest/combined-status-none.json", func() []byte {
+			return get(base+"/commits/"+branches["main"]+"/status", w.token, 200)
+		}},
 		{"rest/workflow-run.json", func() []byte { return get(base+"/actions/runs/"+itoa(runID), gh, 200) }},
 		{"rest/collaborator-permission.json", func() []byte {
 			return get(base+"/collaborators/alice/permission", w.token, 200)
@@ -225,8 +250,59 @@ func TestRESTShapes(t *testing.T) {
 			w.emu.CompleteChecks(repoName, sha, "success")
 			return post("PUT", base+"/pulls/"+itoa(int64(pr))+"/merge", w.token, map[string]any{"sha": sha}, 200)
 		}},
+		{"rest/pulls-list-merged.json", func() []byte { return get(base+"/pulls?head=kiesit:feature&state=all", w.token, 200) }},
 	}
 	for _, s := range shapes {
 		t.Run(s.fixture, func(t *testing.T) { checkShape(t, s.fixture, s.body()) })
+	}
+}
+
+// TestRecordedErrors checks ghemu's errors against those recorded from real
+// GitHub: the same status, message and body shape.
+func TestRecordedErrors(t *testing.T) {
+	w := newWorld(t)
+	n, _ := w.alice.OpenIssue(repoName, "Issue", "body")
+	pr, sha := w.openPR("feature", map[string]string{"f.txt": "f\n"})
+	w.alice.Commit(repoName, ghemu.CommitOptions{Branch: "feature", Files: map[string]string{"g.txt": "g\n"}})
+	gh, _ := w.emu.WorkflowToken(repoName, 1, nil)
+	base := "/repos/" + repoName
+
+	for fixture, call := range map[string]func() resp{
+		"issue-not-found": func() resp { return w.call("GET", base+"/issues/999999", w.token, nil) },
+		"label-not-on-issue": func() resp {
+			return w.call("DELETE", base+"/issues/"+itoa(int64(n))+"/labels/TODO", w.token, nil)
+		},
+		"merge-sha-not-head": func() resp {
+			return w.call("PUT", base+"/pulls/"+itoa(int64(pr))+"/merge", w.token, map[string]any{"sha": sha})
+		},
+		"workflow-run-not-found": func() resp { return w.call("GET", base+"/actions/runs/1", gh, nil) },
+	} {
+		t.Run(fixture, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("testdata", "fixtures", "recorded", "errors", fixture+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want struct {
+				Status int            `json:"status"`
+				Body   map[string]any `json:"body"`
+			}
+			if err := json.Unmarshal(b, &want); err != nil {
+				t.Fatal(err)
+			}
+			r := call()
+			w.wantStatus(r, want.Status)
+			var got map[string]any
+			if err := json.Unmarshal(r.body, &got); err != nil {
+				t.Fatalf("%v: %s", err, r.body)
+			}
+			if got["message"] != want.Body["message"] {
+				t.Errorf("message %q, GitHub's is %q", got["message"], want.Body["message"])
+			}
+			var diffs []string
+			shapeDiff("", any(want.Body), any(got), &diffs)
+			if len(diffs) > 0 {
+				t.Errorf("body differs from GitHub's:\n  %s", strings.Join(diffs, "\n  "))
+			}
+		})
 	}
 }

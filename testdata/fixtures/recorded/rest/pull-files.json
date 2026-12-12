@@ -1,0 +1,26 @@
+[
+  {
+    "sha": "6a69f92020f5df77af6e8813ff1232493383b708",
+    "filename": "f.txt",
+    "status": "added",
+    "additions": 1,
+    "deletions": 0,
+    "changes": 1,
+    "blob_url": "https://github.com/kiesit/ghemu-scratch/blob/35a6d0039213876a1d62ac69d4fa416a50de6656/f.txt",
+    "raw_url": "https://github.com/kiesit/ghemu-scratch/raw/35a6d0039213876a1d62ac69d4fa416a50de6656/f.txt",
+    "contents_url": "https://api.github.com/repos/kiesit/ghemu-scratch/contents/f.txt?ref=35a6d0039213876a1d62ac69d4fa416a50de6656",
+    "patch": "@@ -0,0 +1 @@\n+f"
+  },
+  {
+    "sha": "01058d844a98d293a3b03a8615a34700e4ed2be3",
+    "filename": "g.txt",
+    "status": "added",
+    "additions": 1,
+    "deletions": 0,
+    "changes": 1,
+    "blob_url": "https://github.com/kiesit/ghemu-scratch/blob/35a6d0039213876a1d62ac69d4fa416a50de6656/g.txt",
+    "raw_url": "https://github.com/kiesit/ghemu-scratch/raw/35a6d0039213876a1d62ac69d4fa416a50de6656/g.txt",
+    "contents_url": "https://api.github.com/repos/kiesit/ghemu-scratch/contents/g.txt?ref=35a6d0039213876a1d62ac69d4fa416a50de6656",
+    "patch": "@@ -0,0 +1 @@\n+g"
+  }
+]

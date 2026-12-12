@@ -1,0 +1,33 @@
+{
+  "permission": "admin",
+  "user": {
+    "login": "alice",
+    "id": 1001,
+    "node_id": "MDQ6VXNlcjEwMDE=",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/alice",
+    "html_url": "https://github.com/alice",
+    "followers_url": "https://api.github.com/users/alice/followers",
+    "following_url": "https://api.github.com/users/alice/following{/other_user}",
+    "gists_url": "https://api.github.com/users/alice/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/alice/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/alice/subscriptions",
+    "organizations_url": "https://api.github.com/users/alice/orgs",
+    "repos_url": "https://api.github.com/users/alice/repos",
+    "events_url": "https://api.github.com/users/alice/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/alice/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false,
+    "permissions": {
+      "admin": true,
+      "maintain": true,
+      "push": true,
+      "triage": true,
+      "pull": true
+    },
+    "role_name": "admin"
+  },
+  "role_name": "admin"
+}

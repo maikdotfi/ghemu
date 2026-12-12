@@ -143,6 +143,7 @@ func (e *Emulator) repoJSON(r *repo) obj {
 		"size":             0,
 		"stargazers_count": 0, "watchers_count": 0, "language": nil,
 		"has_issues": true, "has_projects": false, "has_downloads": true, "has_wiki": false, "has_pages": false, "has_discussions": false,
+		"has_pull_requests": true, "pull_request_creation_policy": "all",
 		"forks_count": 0, "mirror_url": nil, "archived": false, "disabled": false,
 		"open_issues_count": open, "license": nil, "allow_forking": false, "is_template": false,
 		"web_commit_signoff_required": false, "topics": []any{}, "visibility": visibility,
@@ -223,7 +224,11 @@ func (e *Emulator) issueJSON(r *repo, iss *issue) obj {
 		"closed_by": e.userJSON(iss.closedBy), "author_association": authorAssociation(r, iss.user),
 		"active_lock_reason": nil, "body": body, "reactions": reactions(ia), "performed_via_github_app": nil,
 		"state_reason": reason, "pinned_comment": nil, "type": nil,
-		"sub_issues_summary": obj{"total": 0, "completed": 0, "percent_completed": 0},
+		"sub_issues_summary":         obj{"total": 0, "completed": 0, "percent_completed": 0},
+		"issue_dependencies_summary": obj{"blocked_by": 0, "blocking": 0, "total_blocked_by": 0, "total_blocking": 0},
+		"issue_field_values":         []any{},
+		// The issue's project status; ghemu has no projects.
+		"status": nil,
 	}
 	if p := iss.pr; p != nil {
 		pu := fmt.Sprintf("%s/%s/pull/%d", e.html(), r.fullName(), iss.number)
@@ -466,7 +471,7 @@ func (e *Emulator) minimalRepoJSON(r *repo) obj {
 	for _, k := range []string{
 		"created_at", "updated_at", "pushed_at", "clone_url", "svn_url", "homepage", "size",
 		"stargazers_count", "watchers_count", "language", "has_issues", "has_projects", "has_downloads", "has_wiki",
-		"has_pages", "has_discussions", "forks_count", "mirror_url", "archived", "disabled", "open_issues_count",
+		"has_pages", "has_discussions", "has_pull_requests", "pull_request_creation_policy", "forks_count", "mirror_url", "archived", "disabled", "open_issues_count",
 		"license", "allow_forking", "is_template", "web_commit_signoff_required", "topics", "visibility", "forks",
 		"open_issues", "watchers", "default_branch", "allow_squash_merge", "allow_merge_commit", "allow_rebase_merge",
 		"allow_auto_merge", "delete_branch_on_merge", "allow_update_branch", "use_squash_pr_title_as_default",

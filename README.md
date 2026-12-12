@@ -11,7 +11,8 @@ Plan is that it will also have a minimalistic UI, but it will never be _real_ in
 ghemu implements **part 1 (REST, git and events)** of Sofa's
 [`docs/github.md`](https://github.com/kiesit/sofa/blob/main/docs/github.md), its brief. All 12 of that
 part's acceptance scenarios pass (`acceptance_test.go`), and every response and payload has the shape of
-GitHub's own examples (`fixtures_test.go`, see [`testdata/fixtures`](testdata/fixtures/README.md)).
+GitHub's own examples and of what real GitHub sent when recorded (`fixtures_test.go`, see
+[`testdata/fixtures`](testdata/fixtures/README.md)).
 
 Part 2 (Actions and faults) is not started: workflows don't run, `workflow_dispatch` only records the
 request and makes a queued run, and there are no faults or seeded scheduler yet.
