@@ -628,3 +628,37 @@ func TestAcceptance12Paging(t *testing.T) {
 		t.Fatalf("Link on a single page: %s", r.header.Get("Link"))
 	}
 }
+
+// 13. Merging a PR, through the API or as a human, emits
+// pull_request.closed with merged true, merge_commit_sha and head.ref.
+// Closing without merging emits it with merged false.
+func TestAcceptance13PRClosedEvent(t *testing.T) {
+	w := newWorld(t)
+	check := func(n int, merged bool, mergeSHA, head string) {
+		t.Helper()
+		p := payload(t, lastEvent(t, w, "pull_request", "closed"))
+		if dig(p, "number") != float64(n) || dig(p, "pull_request", "merged") != merged ||
+			dig(p, "pull_request", "head", "ref") != head || (merged && dig(p, "pull_request", "merge_commit_sha") != mergeSHA) {
+			t.Fatalf("pull_request.closed for #%d: number %v merged %v merge_commit_sha %v head.ref %v",
+				n, dig(p, "number"), dig(p, "pull_request", "merged"), dig(p, "pull_request", "merge_commit_sha"), dig(p, "pull_request", "head", "ref"))
+		}
+	}
+
+	byAPI, sha := w.openPR("sofa/api", map[string]string{"a.txt": "a\n"})
+	var merge struct{ SHA string }
+	w.mustJSON(w.call("PUT", "/repos/"+repoName+"/pulls/"+itoa(int64(byAPI))+"/merge", w.token, map[string]any{"sha": sha}), 200, &merge)
+	check(byAPI, true, merge.SHA, "sofa/api")
+
+	byHuman, _ := w.openPR("sofa/human", map[string]string{"h.txt": "h\n"})
+	mergeSHA, err := w.alice.Merge(repoName, byHuman, "squash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(byHuman, true, mergeSHA, "sofa/human")
+
+	closed, _ := w.openPR("sofa/closed", map[string]string{"c.txt": "c\n"})
+	if err := w.alice.Close(repoName, closed); err != nil {
+		t.Fatal(err)
+	}
+	check(closed, false, "", "sofa/closed")
+}

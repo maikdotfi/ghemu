@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -227,7 +228,7 @@ func (e *Emulator) controlRoutes(mux *http.ServeMux) {
 	h("GET /_ghemu/repos/{owner}/{repo}/runs", func(r *http.Request) (int, any, error) {
 		out := []any{}
 		for _, x := range e.Runs(repoOf(r)) {
-			out = append(out, obj{"id": x.ID, "workflow": x.Workflow, "event": x.Event, "status": x.Status, "conclusion": x.Conclusion, "head_branch": x.HeadBranch, "head_sha": x.HeadSHA})
+			out = append(out, obj{"id": x.ID, "workflow": x.Workflow, "event": x.Event, "status": x.Status, "conclusion": x.Conclusion, "head_branch": x.HeadBranch, "head_sha": x.HeadSHA, "actor": x.Actor, "group": x.Group})
 		}
 		return http.StatusOK, out, nil
 	})
@@ -282,6 +283,44 @@ func (e *Emulator) controlRoutes(mux *http.ServeMux) {
 			out = append(out, obj{"workflow": d.Workflow, "ref": d.Ref, "inputs": d.Inputs, "run_id": d.RunID, "actor": d.Actor, "by_github_token": d.ByGitHubToken, "at": ts(d.At)})
 		}
 		return http.StatusOK, out, nil
+	})
+
+	h("POST /_ghemu/repos/{owner}/{repo}/runs/{id}/cancel", func(r *http.Request) (int, any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		return http.StatusNoContent, nil, e.CancelRun(repoOf(r), id)
+	})
+
+	h("PUT /_ghemu/faults", func(r *http.Request) (int, any, error) {
+		var b map[string]float64
+		if err := decodeBody(r, &b); err != nil {
+			return 0, nil, err
+		}
+		var parts []string
+		for k, v := range b {
+			parts = append(parts, k+"="+strconv.FormatFloat(v, 'g', -1, 64))
+		}
+		f, err := ParseFaults(strings.Join(parts, ","))
+		if err != nil {
+			return 0, nil, err
+		}
+		e.SetFaults(f)
+		return http.StatusNoContent, nil, nil
+	})
+
+	h("GET /_ghemu/faults", func(r *http.Request) (int, any, error) {
+		out := []any{}
+		for _, f := range e.FaultLog() {
+			out = append(out, obj{"kind": f.Kind, "repo": f.Repo, "run_id": f.RunID, "detail": f.Detail, "at": ts(f.At)})
+		}
+		return http.StatusOK, out, nil
+	})
+
+	h("POST /_ghemu/jobs/wait", func(r *http.Request) (int, any, error) {
+		e.WaitJobs()
+		return http.StatusNoContent, nil, nil
 	})
 
 	h("GET /_ghemu/events", func(r *http.Request) (int, any, error) {

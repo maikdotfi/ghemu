@@ -74,6 +74,7 @@ type setup struct {
 		Files          map[string]string `yaml:"files"`
 		Collaborators  map[string]string `yaml:"collaborators"`
 		RequiredChecks []string          `yaml:"required_checks"`
+		Secrets        map[string]string `yaml:"secrets"`
 	} `yaml:"repos"`
 	Apps []struct {
 		Slug        string            `yaml:"slug"`
@@ -95,10 +96,26 @@ func serve(args []string) error {
 	setupFile := fs.String("setup", "", "YAML file of users, repos, Apps and tokens to create at start")
 	perPage := fs.Int("max-per-page", 0, "cap per_page on paged lists, to force paging (0: GitHub's 100)")
 	clock := fs.String("clock", "real", "real, or manual: stopped until POST /_ghemu/clock moves it")
-	seed := fs.Uint64("seed", 0, "seed for minted tokens (0: random)")
+	seed := fs.Uint64("seed", 0, "seed for minted tokens, delays and faults (0: random)")
+	sofa := fs.String("sofa", "", "the sofa binary: run workflows, starting it for each `sofa ...` step (default: workflows don't run)")
+	faults := fs.String("faults", "", "faults to inject, as kind=probability,... (see the README)")
 	_ = fs.Parse(args)
 
 	opts := ghemu.Options{DataDir: *data, MaxPerPage: *perPage, Seed: *seed}
+	if *sofa != "" {
+		r, err := ghemu.ExecRunner(*sofa, os.Stderr)
+		if err != nil {
+			return fmt.Errorf("--sofa: %w", err)
+		}
+		opts.Runner = r
+	}
+	if *faults != "" {
+		f, err := ghemu.ParseFaults(*faults)
+		if err != nil {
+			return fmt.Errorf("--faults: %w", err)
+		}
+		opts.Faults = f
+	}
 	switch *clock {
 	case "real":
 	case "manual":
@@ -169,7 +186,7 @@ func applySetup(emu *ghemu.Emulator, path string) error {
 	for _, r := range s.Repos {
 		err := emu.CreateRepo(r.Name, ghemu.RepoOptions{
 			DefaultBranch: r.DefaultBranch, Public: r.Public, Source: rel(r.Source), Files: r.Files,
-			Collaborators: r.Collaborators, RequiredChecks: r.RequiredChecks,
+			Collaborators: r.Collaborators, RequiredChecks: r.RequiredChecks, Secrets: r.Secrets,
 		})
 		if err != nil {
 			return err

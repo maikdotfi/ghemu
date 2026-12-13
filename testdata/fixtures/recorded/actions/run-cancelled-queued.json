@@ -1,0 +1,43 @@
+{
+  "run_before_cancel": {
+    "id": 1009,
+    "name": "probe-plain",
+    "path": ".github/workflows/probe-plain.yml",
+    "event": "workflow_dispatch",
+    "status": "queued",
+    "conclusion": null,
+    "run_attempt": 1,
+    "created_at": "2026-12-13T09:15:42Z",
+    "run_started_at": "2026-12-13T09:15:42Z",
+    "updated_at": "2026-12-13T09:15:42Z"
+  },
+  "cancel_status": 202,
+  "run": {
+    "id": 1009,
+    "name": "probe-plain",
+    "path": ".github/workflows/probe-plain.yml",
+    "event": "workflow_dispatch",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "run_attempt": 1,
+    "created_at": "2026-12-13T09:15:42Z",
+    "run_started_at": "2026-12-13T09:15:42Z",
+    "updated_at": "2026-12-13T09:15:46Z"
+  },
+  "jobs": {
+    "total_count": 1,
+    "jobs": [
+      {
+        "id": 5003,
+        "run_id": 1009,
+        "name": "probe",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "created_at": "2026-12-13T09:15:44Z",
+        "started_at": "2026-12-13T09:15:44Z",
+        "completed_at": "2026-12-13T09:15:45Z",
+        "steps": []
+      }
+    ]
+  }
+}

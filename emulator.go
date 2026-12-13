@@ -46,6 +46,14 @@ type Options struct {
 	// OnEvent, if set, is called with every event as it is emitted, with
 	// the emulator's lock held: it must not call back into the emulator.
 	OnEvent func(Event)
+	// Runner, if set, makes ghemu run workflows: events and dispatches
+	// start the workflows on the default branch whose on: and job if:
+	// match, and each step that runs `sofa ...` is handed to Runner. Nil
+	// means workflows don't run: a dispatch makes a queued run, and tests
+	// move it with SetRunStatus. See ExecRunner.
+	Runner Runner
+	// Faults are the faults to inject, drawn from Seed.
+	Faults Faults
 }
 
 // Emulator is one emulated GitHub. All its methods are safe for concurrent use.
@@ -68,6 +76,14 @@ type Emulator struct {
 	events    []Event
 	workflows map[string]int64 // "owner/name:path" → workflow id
 
+	sched  *mrand.Rand     // the seeded scheduler: delays and faults
+	faults []Fault         // the faults injected so far
+	crons  map[string]bool // "owner/name|path|cron" → scheduled
+	busy   int             // Runner calls in flight
+	idle   *sync.Cond      // signalled when busy drops
+	done   []stepResult    // Runner results not applied yet (ManualClock)
+	closed bool
+
 	srv *http.Server
 }
 
@@ -86,9 +102,14 @@ func New(opts Options) (*Emulator, error) {
 		installs:  map[int64]*installation{},
 		tokens:    map[string]*token{},
 		workflows: map[string]int64{},
+		crons:     map[string]bool{},
 	}
+	e.idle = sync.NewCond(&e.mu)
 	if e.clock == nil {
 		e.clock = realClock{}
+	}
+	if mc, ok := e.clock.(*ManualClock); ok {
+		mc.onAdvance(e.drain)
 	}
 	if e.git == "" {
 		e.git = "git"
@@ -105,6 +126,10 @@ func New(opts Options) (*Emulator, error) {
 	var s [32]byte
 	binary.LittleEndian.PutUint64(s[:], seed)
 	e.rnd = mrand.New(mrand.NewChaCha8(s))
+	// The scheduler draws from its own stream, so minting a token doesn't
+	// shift the delays and faults that follow.
+	s[31] = 1
+	e.sched = mrand.New(mrand.NewChaCha8(s))
 	if err := e.checkGit(); err != nil {
 		return nil, err
 	}
@@ -156,11 +181,25 @@ func (e *Emulator) Listen(addr string) (string, error) {
 	return e.URL(), nil
 }
 
-// Close stops serving and removes the data directory if the emulator made it.
+// Close stops serving, kills the jobs' processes, and removes the data
+// directory if the emulator made it. Nothing scheduled runs after it.
 func (e *Emulator) Close() error {
 	e.mu.Lock()
 	srv := e.srv
 	e.srv = nil
+	e.closed = true
+	for _, r := range e.repos {
+		for _, ru := range r.runs {
+			for _, j := range ru.jobs {
+				if j.cancel != nil {
+					j.cancel()
+				}
+			}
+		}
+	}
+	for e.busy > 0 {
+		e.idle.Wait()
+	}
 	e.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -279,6 +318,7 @@ type Error struct {
 	Status  int
 	Message string
 	Errors  []map[string]any
+	doc     string // documentation_url, if not the generic one
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("%d %s", e.Status, e.Message) }

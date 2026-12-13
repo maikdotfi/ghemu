@@ -3,6 +3,7 @@ package ghemu
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type checkRun struct {
 	title       string
 	summary     string
 	detailsURL  string
+	runID       int64 // the stand-in CI run of a required check
 }
 
 type commitStatus struct {
@@ -133,15 +135,19 @@ func (e *Emulator) mergeChecks(r *repo, sha string) (CheckState, string) {
 	return ChecksSuccess, ""
 }
 
-// queueRequiredChecks stands in for CI starting on a new head commit.
-func (e *Emulator) queueRequiredChecks(r *repo, sha string) {
+// queueRequiredChecks stands in for CI starting on a new head commit of
+// branch: each required check gets a queued check run and a queued workflow
+// run named after it, which completes with the check run and so emits
+// workflow_run.completed.
+func (e *Emulator) queueRequiredChecks(r *repo, sha, branch string) {
 	have := map[string]bool{}
 	for _, c := range latestCheckRuns(r, sha) {
 		have[c.name] = true
 	}
 	for _, name := range r.requiredChecks {
 		if !have[name] {
-			e.addCheckRun(r, sha, CheckRun{Name: name, Status: "queued"})
+			cr := e.addCheckRun(r, sha, CheckRun{Name: name, Status: "queued"})
+			cr.runID = e.newRun(r, actor{user: r.owner}, ".github/workflows/"+strings.ToLower(name)+".yml", name, "pull_request", branch, sha).id
 		}
 	}
 }
@@ -245,14 +251,14 @@ func (e *Emulator) UpdateCheckRun(repo string, id int64, status, conclusion stri
 	}
 	for _, c := range r.checkRuns {
 		if c.id == id {
-			e.updateCheckRun(c, status, conclusion)
+			e.updateCheckRun(r, c, status, conclusion)
 			return nil
 		}
 	}
 	return fmt.Errorf("ghemu: no check run %d in %s", id, repo)
 }
 
-func (e *Emulator) updateCheckRun(c *checkRun, status, conclusion string) {
+func (e *Emulator) updateCheckRun(r *repo, c *checkRun, status, conclusion string) {
 	if status != "" {
 		c.status = status
 	}
@@ -262,6 +268,14 @@ func (e *Emulator) updateCheckRun(c *checkRun, status, conclusion string) {
 	if c.status == "completed" && c.completedAt == nil {
 		now := e.clock.Now()
 		c.completedAt = &now
+	}
+	if ru := r.run(c.runID); ru != nil {
+		switch {
+		case c.status == "completed":
+			e.finishRun(r, ru, c.conclusion)
+		case c.status == "in_progress" && ru.status == "queued":
+			e.setState(ru, "in_progress", "")
+		}
 	}
 }
 
@@ -283,7 +297,7 @@ func (e *Emulator) CompleteChecks(repo, ref, conclusion string) error {
 	}
 	for _, c := range r.checkRuns {
 		if c.sha == sha && c.status != "completed" {
-			e.updateCheckRun(c, "", conclusion)
+			e.updateCheckRun(r, c, "", conclusion)
 		}
 	}
 	return nil

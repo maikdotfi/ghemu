@@ -506,3 +506,51 @@ func (e *Emulator) installationJSON(in *installation) obj {
 		"suspended_by": nil, "suspended_at": nil,
 	}
 }
+
+func (e *Emulator) jobJSON(r *repo, ru *run, j *job) obj {
+	ra := e.api() + "/repos/" + r.fullName()
+	tsOrNil := func(t time.Time) any {
+		if t.IsZero() {
+			return nil
+		}
+		return ts(t)
+	}
+	var concl, completed any
+	if j.status == "completed" {
+		concl, completed = j.conclusion, ts(j.completedAt)
+	}
+	steps := []any{}
+	for i, s := range j.steps {
+		var sc any
+		if s.status == "completed" {
+			sc = s.conclusion
+		}
+		steps = append(steps, obj{
+			"name": s.name, "status": s.status, "conclusion": sc, "number": i + 1,
+			"started_at": tsOrNil(s.startedAt), "completed_at": tsOrNil(s.completedAt),
+		})
+	}
+	var runnerID, runnerName, groupID, groupName any
+	if j.status != "queued" {
+		runnerID, runnerName, groupID, groupName = 1, "ghemu", 1, "GitHub Actions"
+	}
+	return obj{
+		"id": j.id, "run_id": ru.id, "run_url": fmt.Sprintf("%s/actions/runs/%d", ra, ru.id), "run_attempt": ru.attempt,
+		"node_id": nodeID("CR", j.id), "head_sha": ru.headSHA, "head_branch": ru.headBranch, "workflow_name": ru.name,
+		"url": fmt.Sprintf("%s/actions/jobs/%d", ra, j.id), "html_url": fmt.Sprintf("%s/%s/actions/runs/%d/job/%d", e.html(), r.fullName(), ru.id, j.id),
+		"status": j.status, "conclusion": concl, "created_at": ts(j.createdAt), "started_at": ts(j.startedAt), "completed_at": completed,
+		"name": j.name, "steps": steps, "check_run_url": fmt.Sprintf("%s/check-runs/%d", ra, j.id),
+		"labels": []any{"ubuntu-latest"}, "runner_id": runnerID, "runner_name": runnerName,
+		"runner_group_id": groupID, "runner_group_name": groupName,
+	}
+}
+
+func (e *Emulator) workflowJSON(r *repo, ru *run) obj {
+	ra := e.api() + "/repos/" + r.fullName()
+	return obj{
+		"id": ru.workflowID, "node_id": nodeID("W", ru.workflowID), "name": ru.name, "path": ru.path, "state": "active",
+		"created_at": ts(r.createdAt), "updated_at": ts(r.createdAt),
+		"url": fmt.Sprintf("%s/actions/workflows/%d", ra, ru.workflowID), "html_url": e.html() + "/" + r.fullName() + "/blob/" + r.defaultBranch + "/" + ru.path,
+		"badge_url": e.html() + "/" + r.fullName() + "/workflows/" + ru.name + "/badge.svg",
+	}
+}

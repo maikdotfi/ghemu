@@ -64,11 +64,14 @@ type token struct {
 	value   string
 	kind    tokenKind
 	expires time.Time // zero: never
-	user    *user     // who the token acts as
-	perms   Permissions
-	install *installation
-	repos   map[string]bool // lower-case full names; nil means no limit beyond the installation
-	runID   int64
+	// revokeAt is when the ExpireToken fault makes the token stop working
+	// before expires; zero: never.
+	revokeAt time.Time
+	user     *user // who the token acts as
+	perms    Permissions
+	install  *installation
+	repos    map[string]bool // lower-case full names; nil means no limit beyond the installation
+	runID    int64
 }
 
 func (t *token) canSee(r *repo) bool {
@@ -224,13 +227,14 @@ func (e *Emulator) mintInstallationToken(in *installation, repos map[string]bool
 		repos:   repos,
 	}
 	e.tokens[t.value] = t
+	e.maybeExpireEarly(t)
 	return t
 }
 
 // WorkflowToken mints a GITHUB_TOKEN for a run in repo ("owner/name"): it
 // acts as github-actions[bot], sees only that repo, has
 // DefaultWorkflowPermissions (or perms), and lasts until the job would time
-// out (24 hours).
+// out (24 hours). The tokens of jobs ghemu runs end with their job.
 func (e *Emulator) WorkflowToken(repo string, runID int64, perms Permissions) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -238,6 +242,10 @@ func (e *Emulator) WorkflowToken(repo string, runID int64, perms Permissions) (s
 	if r == nil {
 		return "", fmt.Errorf("ghemu: no repo %q", repo)
 	}
+	return e.mintWorkflowToken(r, runID, perms).value, nil
+}
+
+func (e *Emulator) mintWorkflowToken(r *repo, runID int64, perms Permissions) *token {
 	if perms == nil {
 		perms = DefaultWorkflowPermissions()
 	}
@@ -251,7 +259,8 @@ func (e *Emulator) WorkflowToken(repo string, runID int64, perms Permissions) (s
 		runID:   runID,
 	}
 	e.tokens[t.value] = t
-	return t.value, nil
+	e.maybeExpireEarly(t)
+	return t
 }
 
 // PersonalToken returns a personal access token for login, creating the
@@ -325,6 +334,9 @@ func (e *Emulator) tokenFromRequest(r *http.Request, git bool) (*token, *Error) 
 		return nil, errBadCredentials
 	}
 	if !t.expires.IsZero() && !e.clock.Now().Before(t.expires) {
+		return nil, errBadCredentials
+	}
+	if !t.revokeAt.IsZero() && !e.clock.Now().Before(t.revokeAt) {
 		return nil, errBadCredentials
 	}
 	return t, nil

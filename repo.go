@@ -2,6 +2,7 @@ package ghemu
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"sort"
@@ -28,6 +29,9 @@ type repo struct {
 	runs           []*run
 	dispatches     []Dispatch
 	requiredChecks []string
+	secrets        map[string]string
+	wfSHA          string         // the commit wfDefs were read from
+	wfDefs         []*workflowDef // its workflows
 }
 
 func (r *repo) fullName() string { return r.owner.login + "/" + r.name }
@@ -57,6 +61,8 @@ type RepoOptions struct {
 	// RequiredChecks stand in for CI: each PR head commit gets a queued check
 	// run of each name, which tests complete. Merging waits for them.
 	RequiredChecks []string
+	// Secrets are the repo's Actions secrets, for ${{ secrets.NAME }}.
+	Secrets map[string]string
 }
 
 // CreateRepo creates "owner/name". An owner that does not exist yet is
@@ -91,6 +97,7 @@ func (e *Emulator) CreateRepo(fullName string, opts RepoOptions) error {
 		collaborators:  map[string]string{},
 		labels:         map[string]*label{},
 		requiredChecks: append([]string(nil), opts.RequiredChecks...),
+		secrets:        maps.Clone(opts.Secrets),
 	}
 	if ou.typ == "User" {
 		r.collaborators[strings.ToLower(ou.login)] = "admin"
@@ -123,6 +130,9 @@ func (e *Emulator) CreateRepo(fullName string, opts RepoOptions) error {
 		if e.branchSHA(r.gitDir, opts.DefaultBranch) == "" {
 			return fail(fmt.Errorf("ghemu: %s has no branch %s", opts.Source, opts.DefaultBranch))
 		}
+		e.mu.Lock()
+		e.syncCron(r)
+		e.mu.Unlock()
 		return nil
 	}
 	files := opts.Files
@@ -136,6 +146,9 @@ func (e *Emulator) CreateRepo(fullName string, opts RepoOptions) error {
 	if err := e.updateRef(r.gitDir, opts.DefaultBranch, sha, ""); err != nil {
 		return fail(err)
 	}
+	e.mu.Lock()
+	e.syncCron(r)
+	e.mu.Unlock()
 	return nil
 }
 
@@ -286,6 +299,9 @@ func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]stri
 	}
 	sort.Strings(changed)
 	r.pushedAt = e.clock.Now()
+	if after[r.defaultBranch] != before[r.defaultBranch] {
+		e.syncCron(r)
+	}
 	for _, b := range changed {
 		for _, iss := range r.issues {
 			p := iss.pr
@@ -295,7 +311,7 @@ func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]stri
 			old := p.headSHA
 			p.headSHA = after[b]
 			iss.updatedAt = e.clock.Now()
-			e.queueRequiredChecks(r, p.headSHA)
+			e.queueRequiredChecks(r, p.headSHA, b)
 			e.emit(r, "pull_request", "synchronize", act, obj{
 				"number":       iss.number,
 				"before":       old,

@@ -144,6 +144,9 @@ func (e *Emulator) serve(c *call, o routeOpts, h handlerFunc) (int, any, *Error)
 		}
 		c.repo = r
 	}
+	if err := e.apiFault(c); err != nil {
+		return 0, nil, err
+	}
 	if o.gitLock && c.repo != nil {
 		e.mu.Unlock()
 		c.repo.gitMu.Lock()
@@ -167,7 +170,11 @@ func (e *Emulator) respond(w http.ResponseWriter, r *http.Request, status int, b
 	h.Set("X-RateLimit-Reset", strconv.FormatInt(e.clock.Now().Unix()+3600, 10))
 	if err != nil {
 		status = err.Status
-		eb := obj{"message": err.Message, "documentation_url": "https://docs.github.com/rest", "status": strconv.Itoa(err.Status)}
+		doc := err.doc
+		if doc == "" {
+			doc = "https://docs.github.com/rest"
+		}
+		eb := obj{"message": err.Message, "documentation_url": doc, "status": strconv.Itoa(err.Status)}
 		if len(err.Errors) > 0 {
 			eb["errors"] = err.Errors
 		}
@@ -267,6 +274,9 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	// Actions
 	e.handle(mux, "POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", tok, e.dispatchWorkflow)
 	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}", tok, e.getRun)
+	e.handle(mux, "DELETE /repos/{owner}/{repo}/actions/runs/{id}", tok, e.deleteRunREST)
+	e.handle(mux, "POST /repos/{owner}/{repo}/actions/runs/{id}/cancel", tok, e.cancelRunREST)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/jobs", tok, e.listJobs)
 	e.handle(mux, "POST /repos/{owner}/{repo}/dispatches", tok, e.postRepositoryDispatch)
 }
 
@@ -724,6 +734,7 @@ func (e *Emulator) mergePull(c *call) (int, any, *Error) {
 	if err := c.decode(&body); err != nil {
 		return 0, nil, err
 	}
+	e.pushRace(c.repo, iss)
 	sha, err := e.mergePR(c.repo, iss, c.actor(), body.SHA, body.MergeMethod, body.CommitTitle, body.CommitMessage)
 	if err != nil {
 		return 0, nil, err
@@ -803,31 +814,91 @@ func (e *Emulator) dispatchWorkflow(c *call) (int, any, *Error) {
 		return 0, nil, err
 	}
 	var body struct {
-		Ref    string         `json:"ref"`
-		Inputs map[string]any `json:"inputs"`
+		Ref        string         `json:"ref"`
+		Inputs     map[string]any `json:"inputs"`
+		RunDetails bool           `json:"return_run_details"`
 	}
 	if err := c.decode(&body); err != nil {
 		return 0, nil, err
 	}
-	if _, err := e.dispatch(c.repo, c.actor(), c.r.PathValue("workflow"), body.Ref, body.Inputs); err != nil {
+	ru, err := e.dispatch(c.repo, c.actor(), c.r.PathValue("workflow"), body.Ref, body.Inputs)
+	if err != nil {
 		return 0, nil, err
 	}
+	if body.RunDetails {
+		return http.StatusOK, obj{
+			"workflow_run_id": ru.id,
+			"run_url":         fmt.Sprintf("%s/repos/%s/actions/runs/%d", e.api(), c.repo.fullName(), ru.id),
+			"html_url":        fmt.Sprintf("%s/%s/actions/runs/%d", e.html(), c.repo.fullName(), ru.id),
+		}, nil
+	}
 	return http.StatusNoContent, nil, nil
+}
+
+// runParam finds the run named in the URL; a deleted or unknown run is 404.
+func (c *call) runParam() (*run, *Error) {
+	id, err := c.intParam("id")
+	if err != nil {
+		return nil, err
+	}
+	ru := c.repo.run(id)
+	if ru == nil {
+		return nil, &Error{Status: http.StatusNotFound, Message: "Not Found", doc: "https://docs.github.com/rest/actions/workflow-runs#get-a-workflow-run"}
+	}
+	return ru, nil
+}
+
+func (e *Emulator) cancelRunREST(c *call) (int, any, *Error) {
+	if err := c.need("actions", "write"); err != nil {
+		return 0, nil, err
+	}
+	ru, err := c.runParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := e.cancelRun(c.repo, ru); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusAccepted, obj{}, nil
+}
+
+func (e *Emulator) deleteRunREST(c *call) (int, any, *Error) {
+	if err := c.need("actions", "write"); err != nil {
+		return 0, nil, err
+	}
+	ru, err := c.runParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	e.deleteRun(c.repo, ru)
+	return http.StatusNoContent, nil, nil
+}
+
+func (e *Emulator) listJobs(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	ru, err := c.runParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	lo, hi := c.paginate(len(ru.jobs))
+	out := []any{}
+	for _, j := range ru.jobs[lo:hi] {
+		out = append(out, e.jobJSON(c.repo, ru, j))
+	}
+	return http.StatusOK, obj{"total_count": len(ru.jobs), "jobs": out}, nil
 }
 
 func (e *Emulator) getRun(c *call) (int, any, *Error) {
 	if err := c.need("actions", "read"); err != nil {
 		return 0, nil, err
 	}
-	id, err := c.intParam("id")
+	ru, err := c.runParam()
 	if err != nil {
 		return 0, nil, err
 	}
-	ru := c.repo.run(id)
-	if ru == nil {
-		return 0, nil, errNotFound
-	}
-	return http.StatusOK, e.runJSON(c.repo, ru), nil
+	return http.StatusOK, e.runJSON(c.repo, e.lagged(ru)), nil
 }
 
 func (e *Emulator) postRepositoryDispatch(c *call) (int, any, *Error) {

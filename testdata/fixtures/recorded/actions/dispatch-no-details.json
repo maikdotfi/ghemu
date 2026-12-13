@@ -1,0 +1,10 @@
+{
+  "status": 204,
+  "request": {
+    "ref": "main",
+    "inputs": {
+      "tag": "b"
+    }
+  },
+  "body": null
+}

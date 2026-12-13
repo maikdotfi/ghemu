@@ -72,7 +72,8 @@ func TestControlAPI(t *testing.T) {
 		}
 	}
 	ctl("PATCH", "/repos/kiesit/app/runs/"+runID, map[string]any{"status": "completed", "conclusion": "cancelled"}, 204)
-	if r := emu.Runs("kiesit/app"); len(r) != 1 || r[0].Conclusion != "cancelled" {
+	// Runs also holds the stand-in run of the required check.
+	if r := emu.Runs("kiesit/app"); len(r) != 2 || itoa(r[1].ID) != runID || r[1].Conclusion != "cancelled" {
 		t.Fatalf("runs %+v", r)
 	}
 

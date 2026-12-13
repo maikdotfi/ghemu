@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "request": {
+    "ref": "main",
+    "inputs": {
+      "tag": "a"
+    },
+    "return_run_details": true
+  },
+  "body": {
+    "workflow_run_id": 1001,
+    "run_url": "<api>/repos/{owner}/{repo}/actions/runs/<id>",
+    "html_url": "<web>/{owner}/{repo}/actions/runs/<id>"
+  }
+}

@@ -8,14 +8,14 @@ Plan is that it will also have a minimalistic UI, but it will never be _real_ in
 
 ## Status
 
-ghemu implements **part 1 (REST, git and events)** of Sofa's
-[`docs/github.md`](https://github.com/kiesit/sofa/blob/main/docs/github.md), its brief. All 12 of that
-part's acceptance scenarios pass (`acceptance_test.go`), and every response and payload has the shape of
-GitHub's own examples and of what real GitHub sent when recorded (`fixtures_test.go`, see
-[`testdata/fixtures`](testdata/fixtures/README.md)).
+ghemu implements both parts of Sofa's `docs/github.md` (in Sofa's repo), its brief:
 
-Part 2 (Actions and faults) is not started: workflows don't run, `workflow_dispatch` only records the
-request and makes a queued run, and there are no faults or seeded scheduler yet.
+- **Part 1, REST, git and events:** all 13 acceptance scenarios pass (`acceptance_test.go`).
+- **Part 2, Actions and faults:** all 9 acceptance scenarios pass (`actions_test.go`), checked against
+  Actions behaviour recorded from real GitHub (`testdata/fixtures/recorded/actions`).
+
+Every response and payload has the shape of GitHub's own examples and of what real GitHub sent when
+recorded (`fixtures_test.go`, see [`testdata/fixtures`](testdata/fixtures/README.md)).
 
 Needs Go 1.27.5+ and git 2.40+ (for `merge-tree --merge-base`).
 
@@ -49,6 +49,14 @@ emu.CompleteChecks("kiesit/sopiix", sha, "success") // let a merge through
 emu.Dispatches("kiesit/sopiix")                     // what was dispatched
 emu.SetRunStatus("kiesit/sopiix", runID, "completed", "success")
 env, _ := emu.JobEnv("kiesit/sopiix", runID, eventPath) // GITHUB_* for running a job by hand
+
+// Run workflows: each `sofa ...` step starts the sofa binary. Faults come from the seed.
+runner, _ := ghemu.ExecRunner("bin/sofa", os.Stderr)
+emu = ghemutest.New(t, ghemu.Options{Clock: clock, Seed: 42, Runner: runner,
+	Faults: ghemu.Faults{DuplicateEvent: 0.1, StatusLag: 0.2}})
+clock.Advance(10 * time.Second) // runs queue, jobs start
+emu.WaitJobs()                  // and the steps that finished are applied
+emu.FaultLog()                  // what was injected
 ```
 
 The Go API covers setup (`CreateRepo`, `CreateApp`, `Install`, `SetCollaborator`, tokens), acting as a
@@ -70,7 +78,9 @@ go run ./cmd/ghemu serve --listen 127.0.0.1:3000 --setup ghemu.yaml
 | `--setup` | YAML file to apply at start, below |
 | `--max-per-page` | cap `per_page`, to force paging |
 | `--clock manual` | stop the clock; move it with `POST /_ghemu/clock` |
-| `--seed` | seed for minted tokens |
+| `--seed` | seed for minted tokens, delays and faults |
+| `--sofa` | the `sofa` binary: run workflows, starting it for each `sofa ...` step |
+| `--faults` | faults to inject, such as `duplicate_event=0.1,server_error=0.05` (kinds below) |
 
 ```yaml
 users: [alice]
@@ -79,6 +89,7 @@ repos:
     source: ../sopiix            # copy the branches of a local git repo; or `files:` for a first commit
     collaborators: {alice: write}
     required_checks: [ci]
+    secrets: {SOFA_S3_BUCKET: test}  # for ${{ secrets.NAME }}
 apps:
   - slug: sofa
     key_file: sofa.pem           # read if it exists, else written
@@ -99,7 +110,8 @@ Everything else goes through the control API, which has no authentication:
 | `POST /tokens` (`kind`: `personal`, `workflow`, `installation`); `POST /tokens/{t}/expire` | tokens |
 | `POST /repos/{o}/{r}/commits` | push a commit as someone, without git |
 | `POST /repos/{o}/{r}/check-runs`, `PATCH .../check-runs/{id}`, `POST .../checks/complete`, `POST .../statuses` | checks |
-| `GET/POST /repos/{o}/{r}/runs`, `PATCH/DELETE .../runs/{id}`, `GET .../runs/{id}/env`, `GET .../dispatches` | Actions |
+| `GET/POST /repos/{o}/{r}/runs`, `PATCH/DELETE .../runs/{id}`, `POST .../runs/{id}/cancel`, `GET .../runs/{id}/env`, `GET .../dispatches` | Actions |
+| `PUT /faults` (`{"kind": probability}`), `GET /faults` (the log), `POST /jobs/wait` | faults, and waiting for running steps |
 | `GET /events?since=N`, `GET /events/{seq}/payload` | events, and one payload as `GITHUB_EVENT_PATH` holds it |
 | `POST /clock` (`advance`, `set`) | the manual clock |
 
@@ -116,7 +128,8 @@ REST at `/api/v3`, everything in `docs/github.md` part 1:
   create (`422` for a duplicate head or no commits).
 - **Checks:** check runs (latest per name) and the combined status, of a sha or a branch.
 - **Actions:** `workflow_dispatch` (checked against the workflow file at `ref`: `404` missing, `422`
-  without the trigger or with wrong inputs) and `GET /actions/runs/{id}`.
+  without the trigger or with wrong inputs; `200` with the run's id for `return_run_details`),
+  `GET`/`DELETE /actions/runs/{id}`, `POST .../cancel` (`202`) and `GET .../jobs`.
 - **Collaborator permission**, **the repo** (`default_branch`, `clone_url`).
 - Paged lists honour `per_page`/`page` and send `Link`.
 
@@ -141,9 +154,55 @@ new commits under `.github/workflows/` from a token without *Workflows*, with Gi
 **Events** are emitted on every state change, whoever causes it (REST, git, the Go API): `issues`
 (`opened`, `labeled`, `unlabeled`, `edited`, `closed`, `reopened`), `pull_request` (the same, plus
 `synchronize` on a push to its head, and `closed` with `merged: true`), `issue_comment.created`,
-`workflow_dispatch` (with its run's id) and `repository_dispatch`. Adding a label that is there emits
+`workflow_dispatch` (with its run's id), `repository_dispatch` and `workflow_run.completed`. Adding a label that is there emits
 nothing. Payloads are in the shape GitHub writes to `GITHUB_EVENT_PATH`. Each event records whether a
 `GITHUB_TOKEN` caused it, for part 2.
+
+## Actions
+
+With `Options.Runner` (or `--sofa`), ghemu runs workflows as GitHub does for Sofa:
+
+- **Triggers.** An event starts the workflows on the default branch whose `on:` matches (event, `types`,
+  `branches`, `workflows`); a job whose `if:` is false is `skipped`. Events a `GITHUB_TOKEN` caused start
+  nothing, except `workflow_dispatch` and `repository_dispatch`. Expressions cover what Sofa's generated
+  workflows use: contexts (`github`, `inputs`, `secrets`, `env`), operators, and `contains`,
+  `startsWith`, `endsWith`, `fromJSON`, `toJSON`, `format`, `join`.
+- **Timing**, as recorded on an idle queue: the run exists at once, its job is created about 3 s later
+  and starts about 3 s after that.
+- **Concurrency groups:** one run active; a new run cancels the one pending before it (which ends with
+  no jobs) and waits as `pending`; `cancel-in-progress: true` cancels the active one instead.
+- **Jobs.** Each step whose `run:` starts with `sofa` is handed to the Runner, with `GITHUB_*`, the
+  `env:` blocks and `${{ }}` evaluated, and a `GITHUB_TOKEN` that ends with the job. Other steps
+  (installs) succeed without running. A non-zero exit fails the job. `ExecRunner(sofaPath, out)` runs
+  steps with `bash -e -c`, with that binary as `sofa` on `PATH`.
+- **Timeouts and cancels** end the step, job and run `cancelled` and kill the step's process group.
+  `timeout-minutes` defaults to 360.
+- **Cron** fires 1 to 10 minutes after each slot.
+- **CI.** Each required check gets a stand-in run named after it; completing the check completes the
+  run and emits `workflow_run.completed` with its `head_branch`.
+
+Without a Runner, a dispatch only makes a queued run, as in v0.2.0.
+
+**The virtual clock and seeded scheduler.** On a `ManualClock`, everything scheduled (jobs starting,
+timeouts, cron, delayed faults) happens as `Advance` passes its time, in order. A step's result is
+applied when the clock next moves or on `WaitJobs()`, never in between, so the same seed and the same
+calls replay the same runs. Delays and faults draw from `Options.Seed`.
+
+**Faults** (`Options.Faults`, `SetFaults`, `--faults`), each a probability. `FaultLog()` lists those
+injected.
+
+| Kind | Field | What happens |
+|---|---|---|
+| `duplicate_event` | `DuplicateEvent` | an event starts its workflow a second time, 1 to 30 s later |
+| `late_event` | `LateEvent` | an event starts its workflow 5 s to `LateEventMax` (2 min) late |
+| `delayed_dispatch` | `DelayDispatch` | a queued run waits 10 s to `DispatchDelayMax` (5 min) longer |
+| `cancelled_pending` | `CancelPending` | a queued run is cancelled before its jobs exist |
+| `status_lag` | `StatusLag` | `GET /actions/runs/{id}` shows the run as it was 1 s to `StatusLagMax` (1 min) ago |
+| `server_error` | `ServerError` | a REST call answers `500`, `502` or `503` and does nothing |
+| `rate_limit` | `RateLimit` | a REST call answers `429` with `Retry-After` and does nothing |
+| `expired_token` | `ExpireToken` | a new token stops working 30 s to 10 min after it is minted |
+| `push_race` | `PushRace` | a commit lands on a PR's head just before a merge through the API |
+| `skipped_cron` | `SkipCron` | a cron slot is dropped |
 
 ## Developing
 
