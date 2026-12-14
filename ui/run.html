@@ -1,0 +1,36 @@
+{{define "content"}}{{with .D}}
+<div style="margin-bottom:16px">
+ <a class="muted" href="/{{$.Repo.FullName}}/actions?workflow={{.Workflow}}">← {{.Name}}</a>
+ <h1 class="title" style="font-size:24px">{{statusIcon .Status .Conclusion}} {{.Title}} <span class="muted">#{{.Number}}</span></h1>
+</div>
+<div class="Box" style="margin-bottom:24px">
+ <div class="Box-body" style="display:flex;gap:40px;flex-wrap:wrap">
+  <div><div class="list-meta">Triggered via {{.Event}} <span title="{{.Created.Full}}">{{.Created}}</span></div><div>{{template "avatar" .Actor}} <strong>{{.Actor}}</strong>{{if .SHA}} <a class="mono" href="/{{$.Repo.FullName}}/commit/{{.SHA}}">{{slice .SHA 0 7}}</a>{{end}}{{if .Branch}} <span class="pill mono" style="color:#0969da">{{.Branch}}</span>{{end}}</div></div>
+  <div><div class="list-meta">Status</div><strong>{{statusText .Status .Conclusion}}</strong></div>
+  <div><div class="list-meta">Total duration</div><strong>{{.Duration}}</strong></div>
+  <div><div class="list-meta">Attempt</div><strong>#{{.Attempt}}</strong></div>
+  {{if .Group}}<div><div class="list-meta">Concurrency group</div><code>{{.Group}}</code></div>{{end}}
+ </div>
+</div>
+<div class="layout">
+ <div class="side side-nav" style="width:256px">
+  <h3 class="muted" style="font-size:12px;margin:0 0 8px">Jobs</h3>
+  {{range .Jobs}}<a href="{{.URL}}"{{if and $.D.Job (eq .ID $.D.Job.ID)}} class="selected"{{end}}>{{statusIcon .Status .Conclusion}} {{.Name}}</a>
+  {{else}}<span class="muted">No jobs{{if ne .Status "completed"}} yet{{end}}.</span>{{end}}
+  <h3 class="muted" style="font-size:12px;margin:16px 0 8px">Workflow file</h3>
+  <a class="mono" href="/{{$.Repo.FullName}}/blob/{{$.Repo.DefaultBranch}}/{{.Workflow}}">{{.Workflow}}</a>
+ </div>
+ <div class="grow">
+  {{with .Job}}
+  <div class="job-log">
+   <div class="head"><strong>{{.Name}}</strong><div class="list-meta" style="color:#9198a1">{{statusText .Status .Conclusion}}{{if .Took}} in {{.Took}}{{end}}</div></div>
+   {{range .Steps}}
+   <div class="step">{{statusIcon .Status .Conclusion}} <span>{{.Name}}</span><span style="margin-left:auto;color:#9198a1">{{.Took}}</span></div>
+   {{else}}<div class="step"><span style="color:#9198a1">{{if eq .Status "completed"}}No steps ran.{{else}}Waiting for a runner to pick up this job…{{end}}</span></div>{{end}}
+  </div>
+  {{else}}
+  <div class="Box"><div class="blankslate">{{if eq .Status "completed"}}This run has no jobs.{{else}}This run's jobs haven't been created yet.{{end}}</div></div>
+  {{end}}
+ </div>
+</div>
+{{end}}{{end}}

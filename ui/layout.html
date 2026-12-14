@@ -1,0 +1,132 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328;background:#fff}
+a{color:#0969da;text-decoration:none}a:hover{text-decoration:underline}
+code,pre,.mono{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-size:12px}
+.octicon{display:inline-block;vertical-align:text-bottom;fill:currentColor}
+.c-success{color:#1a7f37}.c-failure{color:#d1242f}.c-pending{color:#9a6700}.c-muted,.muted{color:#59636e}
+.k-issue-open,.k-pr-open{color:#1a7f37}.k-issue-closed,.k-pr-merged{color:#8250df}.k-issue-notplanned,.k-pr-draft{color:#59636e}.k-pr-closed{color:#d1242f}
+header.top{background:#f6f8fa;border-bottom:1px solid #d1d9e0;padding:16px 32px 0}
+header.top .bar{display:flex;align-items:center;gap:12px;font-size:16px;padding-bottom:12px}
+header.top .logo{display:inline-flex;width:32px;height:32px;border-radius:50%;background:#1f2328;color:#fff;align-items:center;justify-content:center;font-weight:700;font-size:15px}
+header.top .logo:hover{text-decoration:none}
+header.top .crumb a{color:#1f2328}header.top .crumb strong a{font-weight:600}
+.pill{display:inline-block;border:1px solid #d1d9e0;border-radius:2em;padding:0 7px;font-size:12px;font-weight:500;color:#59636e;line-height:18px}
+nav.tabs{display:flex;gap:8px;margin-top:4px}
+nav.tabs a{color:#1f2328;padding:8px 8px 10px;border-bottom:2px solid transparent;display:inline-flex;align-items:center;gap:8px}
+nav.tabs a:hover{text-decoration:none;border-bottom-color:#d1d9e0}
+nav.tabs a.selected{border-bottom-color:#fd8c73;font-weight:600}
+nav.tabs .octicon{color:#59636e}
+.Counter{display:inline-block;min-width:20px;padding:0 6px;font-size:12px;font-weight:500;line-height:18px;text-align:center;background:#818b981f;border-radius:2em}
+main{max-width:1280px;margin:0 auto;padding:24px 32px}
+.Box{border:1px solid #d1d9e0;border-radius:6px;background:#fff}
+.Box+.Box{margin-top:16px}
+.Box-header{background:#f6f8fa;border-bottom:1px solid #d1d9e0;border-radius:6px 6px 0 0;padding:12px 16px;display:flex;align-items:center;gap:12px}
+.Box-row{padding:8px 16px;border-top:1px solid #d1d9e0;display:flex;align-items:flex-start;gap:8px}
+.Box-header+.Box-row,.Box-row:first-child{border-top:0}
+.Box-row:hover{background:#f6f8fa}
+.Box-body{padding:16px}
+.blankslate{padding:32px;text-align:center;color:#59636e}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;font-size:14px;font-weight:500;line-height:20px;color:#25292e;background:#f6f8fa;border:1px solid #d1d9e0;border-radius:6px;cursor:pointer}
+.btn:hover{text-decoration:none;background:#eff2f5}
+.btn-primary{color:#fff;background:#1f883d;border-color:#1f883d}
+.State{display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:2em;color:#fff;font-weight:500;font-size:14px;line-height:16px}
+.State.issue-open,.State.pr-open{background:#1f883d}.State.issue-closed,.State.pr-merged{background:#8250df}
+.State.pr-closed{background:#cf222e}.State.issue-notplanned,.State.pr-draft{background:#59636e}
+.label{display:inline-block;padding:0 7px;font-size:12px;font-weight:500;line-height:18px;border-radius:2em;border:1px solid transparent;margin-right:2px;white-space:nowrap}
+.avatar{border-radius:50%;vertical-align:middle}
+.layout{display:flex;gap:24px;align-items:flex-start}.layout .grow{flex:1;min-width:0}.layout .side{width:296px;flex-shrink:0}
+.sidebar h3{font-size:12px;color:#59636e;margin:0 0 8px;font-weight:600}.sidebar section{padding:0 0 16px;margin-bottom:16px;border-bottom:1px solid #d1d9e0}
+.subnav{display:flex;align-items:center;gap:8px;margin-bottom:16px}
+details.dropdown{position:relative}details.dropdown summary{list-style:none}details.dropdown summary::-webkit-details-marker{display:none}
+details.dropdown .menu{position:absolute;z-index:10;top:36px;left:0;min-width:240px;background:#fff;border:1px solid #d1d9e0;border-radius:12px;box-shadow:0 8px 24px #424a531f;padding:8px 0}
+details.dropdown .menu a{display:block;padding:6px 16px;color:#1f2328}details.dropdown .menu a:hover{background:#f6f8fa;text-decoration:none}
+details.dropdown .menu .title{padding:4px 16px 8px;font-weight:600;font-size:12px;border-bottom:1px solid #d1d9e0;margin-bottom:4px}
+table.code{border-collapse:collapse;width:100%}
+table.code td{padding:0 10px;line-height:20px;vertical-align:top;white-space:pre-wrap;word-break:break-all}
+table.code td.num{width:1%;min-width:50px;text-align:right;color:#59636e;user-select:none;white-space:nowrap}
+tr.add td{background:#dafbe1}tr.add td.num{background:#aceebb}tr.del td{background:#ffebe9}tr.del td.num{background:#ffcecb}
+tr.hunk td{background:#ddf4ff;color:#59636e}
+.file-header{display:flex;gap:8px;align-items:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.diffstat .a{color:#1a7f37}.diffstat .d{color:#d1242f}
+.readme{padding:16px 32px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;overflow-x:auto}
+h1.title{font-size:32px;font-weight:400;margin:0 0 8px;word-break:break-word}
+h1.title .octicon{vertical-align:middle}
+.timeline{position:relative;padding-left:56px}
+.timeline .comment{position:relative;margin-bottom:16px}
+.timeline .comment>.avatar{position:absolute;left:-56px;top:0}
+.timeline .comment .Box-header{background:#f6f8fa;padding:8px 16px}
+.timeline .comment .Box-body{white-space:pre-wrap;word-break:break-word}
+.timeline .event{display:flex;align-items:center;gap:8px;padding:8px 0 8px 2px;margin-left:-40px;color:#59636e}
+.timeline .event .badge{display:inline-flex;width:32px;height:32px;border-radius:50%;background:#eff2f5;align-items:center;justify-content:center;color:#59636e;flex-shrink:0;border:2px solid #fff}
+.timeline .event .badge.merged{background:#8250df;color:#fff}.timeline .event .badge.closed{background:#8250df;color:#fff}.timeline .event .badge.reopened{background:#1f883d;color:#fff}
+.timeline .event strong{color:#1f2328}
+.merge-box .Box-row{align-items:center}
+.list-meta{font-size:12px;color:#59636e}
+.issue-title{font-weight:600;font-size:16px;color:#1f2328}
+.side-nav a{display:block;padding:6px 8px;border-radius:6px;color:#1f2328}.side-nav a.selected{background:#818b981a;font-weight:600}
+.side-nav a:hover{background:#818b9826;text-decoration:none}
+.step{display:flex;align-items:center;gap:8px;padding:8px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#d1d9e0;border-top:1px solid #30363d}
+.job-log{background:#0d1117;border-radius:6px;color:#f0f6fc}
+.job-log .head{padding:16px;border-bottom:1px solid #30363d}
+.flash{padding:16px;border:1px solid #d1d9e0;border-radius:6px;background:#ddf4ff;margin-bottom:16px}
+footer{max-width:1280px;margin:40px auto 24px;padding:24px 32px 0;border-top:1px solid #d1d9e0;color:#59636e;font-size:12px;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<header class="top">
+ <div class="bar">
+  <a class="logo" href="/" title="ghemu">g</a>
+  {{with .Repo}}
+  <span class="crumb"><a href="/{{.Owner}}">{{.Owner}}</a> / <strong><a href="/{{.FullName}}">{{.Name}}</a></strong></span>
+  <span class="pill">{{if .Private}}Private{{else}}Public{{end}}</span>
+  {{else}}<span class="crumb"><strong><a href="/">ghemu</a></strong></span>{{end}}
+ </div>
+ {{with .Repo}}
+ <nav class="tabs">
+  <a href="/{{.FullName}}"{{if eq $.Tab "code"}} class="selected"{{end}}>{{icon "code"}}Code</a>
+  <a href="/{{.FullName}}/issues"{{if eq $.Tab "issues"}} class="selected"{{end}}>{{icon "issue-opened"}}Issues{{if .OpenIssues}} <span class="Counter">{{.OpenIssues}}</span>{{end}}</a>
+  <a href="/{{.FullName}}/pulls"{{if eq $.Tab "pulls"}} class="selected"{{end}}>{{icon "git-pull-request"}}Pull requests{{if .OpenPulls}} <span class="Counter">{{.OpenPulls}}</span>{{end}}</a>
+  <a href="/{{.FullName}}/actions"{{if eq $.Tab "actions"}} class="selected"{{end}}>{{icon "play"}}Actions{{if .ActiveRuns}} <span class="Counter">{{.ActiveRuns}}</span>{{end}}</a>
+ </nav>
+ {{end}}
+</header>
+<main>{{template "content" .}}</main>
+<footer><span>ghemu, an emulated GitHub. Read-only: act through the REST API or git.</span><span>Clock: {{.Now.UTC.Format "2006-01-02 15:04:05 UTC"}}</span></footer>
+</body>
+</html>{{end}}
+
+{{define "avatar"}}<img class="avatar" src="/avatars/u/{{.}}" width="20" height="20" alt="@{{.}}">{{end}}
+
+{{define "branches"}}
+<details class="dropdown">
+ <summary class="btn">{{icon "git-branch"}}<strong>{{.Ref}}</strong> {{icon "triangle-down"}}</summary>
+ <div class="menu"><div class="title">Switch branches</div>
+  {{range .Branches}}<a href="{{$.BranchURL}}/{{.}}">{{if eq . $.Ref}}{{icon "check"}} {{end}}{{.}}</a>{{end}}
+ </div>
+</details>
+{{end}}
+
+{{define "diff"}}
+{{range .}}
+<div class="Box" id="{{.Name}}">
+ <div class="Box-header file-header">
+  <span class="diffstat"><span class="a">+{{.Additions}}</span> <span class="d">−{{.Deletions}}</span></span>
+  <strong>{{if .Previous}}{{.Previous}} → {{end}}{{.Name}}</strong>
+  <span class="muted">{{.Status}}</span>
+ </div>
+ {{if .Binary}}<div class="blankslate">Binary file not shown.</div>
+ {{else if .Lines}}
+ <table class="code mono">{{range .Lines}}
+  <tr class="{{.Kind}}"><td class="num">{{.Old}}</td><td class="num">{{.New}}</td><td>{{.Text}}</td></tr>{{end}}
+ </table>
+ {{else}}<div class="blankslate">No changes to show.</div>{{end}}
+</div>
+{{end}}
+{{end}}

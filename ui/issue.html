@@ -1,0 +1,87 @@
+{{define "content"}}{{with .D}}
+<h1 class="title">{{.Title}} <span class="muted">#{{.Number}}</span></h1>
+<div style="display:flex;align-items:center;gap:8px;padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid #d1d9e0">
+ <span class="State {{.Kind}}">{{icon .Kind}} {{stateText .Kind}}</span>
+ {{with .PR}}
+ <span class="muted"><strong style="color:#1f2328">{{$.D.Author}}</strong>
+ {{if .Merged}}merged {{plural .Commits "commit"}} into{{else}}wants to merge {{plural .Commits "commit"}} into{{end}}
+ <code class="pill mono" style="color:#0969da">{{.Base}}</code> from <code class="pill mono" style="color:#0969da">{{.Head}}</code></span>
+ {{else}}
+ <span class="muted"><strong style="color:#1f2328">{{.Author}}</strong> opened this issue <span title="{{.Opened.Full}}">{{.Opened}}</span> · {{plural .Comments "comment"}}</span>
+ {{end}}
+</div>
+{{with .PR}}
+<nav class="tabs" style="border-bottom:1px solid #d1d9e0;margin:-16px 0 24px">
+ <a href="{{$.D.URL}}"{{if not .ShowFiles}} class="selected"{{end}}>{{icon "comment"}}Conversation</a>
+ <a href="{{$.D.URL}}/files"{{if .ShowFiles}} class="selected"{{end}}>{{icon "file"}}Files changed <span class="Counter">{{len .Files}}</span></a>
+</nav>
+{{end}}
+{{if and .PR .PR.ShowFiles}}
+{{template "diff" .PR.Files}}
+{{else}}
+<div class="layout">
+ <div class="grow timeline">
+  <div class="comment">
+   <img class="avatar" src="/avatars/u/{{.Author}}" width="40" height="40" alt="@{{.Author}}">
+   <div class="Box">
+    <div class="Box-header"><span><strong>{{.Author}}</strong> <span class="muted">commented <span title="{{.Opened.Full}}">{{.Opened}}</span></span></span></div>
+    <div class="Box-body">{{if .Body}}{{.Body}}{{else}}<em class="muted">No description provided.</em>{{end}}</div>
+   </div>
+  </div>
+  {{range .Timeline}}
+  {{if eq .Kind "comment"}}
+  <div class="comment">
+   <img class="avatar" src="/avatars/u/{{.Actor}}" width="40" height="40" alt="@{{.Actor}}">
+   <div class="Box">
+    <div class="Box-header"><span><strong>{{.Actor}}</strong> <span class="muted">commented <span title="{{.When.Full}}">{{.When}}</span></span></span></div>
+    <div class="Box-body">{{.Body}}</div>
+   </div>
+  </div>
+  {{else}}
+  <div class="event">
+   <span class="badge {{.Kind}}">{{if eq .Kind "merged"}}{{icon "git-merge"}}{{else if eq .Kind "closed"}}{{icon "issue-closed"}}{{else if eq .Kind "reopened"}}{{icon "issue-opened"}}{{else if eq .Kind "pushed"}}{{icon "git-commit"}}{{else}}{{icon "tag"}}{{end}}</span>
+   {{template "avatar" .Actor}}
+   <span><strong>{{.Actor}}</strong>
+   {{if eq .Kind "labeled"}}added the <span class="label" style="background:{{.Label.Color}};color:{{.Label.FG}}">{{.Label.Name}}</span> label
+   {{else if eq .Kind "unlabeled"}}removed the <span class="label" style="background:{{.Label.Color}};color:{{.Label.FG}}">{{.Label.Name}}</span> label
+   {{else if eq .Kind "merged"}}merged commit <a class="mono" href="{{.URL}}">{{.Short}}</a>
+   {{else if eq .Kind "pushed"}}pushed <a class="mono" href="{{.URL}}">{{.Short}}</a>
+   {{else}}{{.Kind}} this{{end}}
+   <span title="{{.When.Full}}">{{.When}}</span></span>
+  </div>
+  {{end}}
+  {{end}}
+  {{with .PR}}
+  <div class="Box merge-box" style="margin-top:16px">
+   {{if .Checks}}
+   <div class="Box-header">
+    {{if eq .ChecksState "success"}}{{statusIcon "completed" "success"}} <strong>All checks have passed</strong>
+    {{else if eq .ChecksState "failure"}}{{statusIcon "completed" "failure"}} <strong>Some checks were not successful</strong>
+    {{else}}{{statusIcon "queued" ""}} <strong>Some checks haven't completed yet</strong>{{end}}
+    <span class="muted">{{plural (len .Checks) "check"}}</span>
+   </div>
+   {{range .Checks}}
+   <div class="Box-row">
+    {{statusIcon .Status .Conclusion}}
+    <strong>{{.Name}}</strong>
+    <span class="muted">{{if .Description}}{{.Description}}{{else}}{{statusText .Status .Conclusion}}{{end}}</span>
+    {{if .URL}}<a style="margin-left:auto" href="{{.URL}}">Details</a>{{end}}
+   </div>
+   {{end}}
+   {{end}}
+   <div class="Box-row">
+    {{if .Merged}}<span class="k-pr-merged">{{icon "git-merge"}}</span> <span><strong>Pull request successfully merged</strong>{{if .MergedBy}} by {{.MergedBy}}{{end}} <span class="muted" title="{{.MergedAt.Full}}">{{.MergedAt}}</span></span>
+    {{else if not .Open}}<span class="k-pr-closed">{{icon "git-pull-request"}}</span> <strong>Closed with unmerged commits</strong>
+    {{else if eq .ChecksState "success"}}{{statusIcon "completed" "success"}} <span><strong>This branch has no conflicts with the base branch</strong><br><span class="muted">Merge through the REST API: <code>PUT /repos/{{$.Repo.FullName}}/pulls/{{$.D.Number}}/merge</code></span></span>
+    {{else}}{{statusIcon "queued" ""}} <span><strong>Merging is blocked</strong><br><span class="muted">Waiting on <code>{{.Blocking}}</code>.</span></span>{{end}}
+   </div>
+  </div>
+  {{end}}
+ </div>
+ <div class="side sidebar">
+  <section><h3>Labels</h3>{{range .Labels}}<span class="label" style="background:{{.Color}};color:{{.FG}}">{{.Name}}</span> {{else}}<span class="muted">None yet</span>{{end}}</section>
+  <section><h3>{{plural (len .Participants) "participant"}}</h3>{{range .Participants}}<span title="{{.}}">{{template "avatar" .}}</span> {{end}}</section>
+ </div>
+</div>
+{{end}}
+{{end}}{{end}}

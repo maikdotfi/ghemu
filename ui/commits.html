@@ -1,0 +1,17 @@
+{{define "content"}}{{with .D}}
+<div class="subnav">{{template "branches" .}}<h2 style="margin:0;font-size:20px;font-weight:400">Commits</h2></div>
+{{range .Days}}
+<h3 class="muted" style="font-size:14px;font-weight:400;margin:16px 0 8px">{{icon "git-commit"}} Commits on {{.Day}}</h3>
+<div class="Box">
+ {{range .Commits}}
+ <div class="Box-row">
+  <div class="grow">
+   <a class="issue-title" style="font-size:14px" href="{{.URL}}">{{.Subject}}</a>
+   <div class="list-meta">{{template "avatar" .Author}} <strong>{{.Author}}</strong> committed <span title="{{.When.Full}}">{{.When}}</span></div>
+  </div>
+  <a class="btn mono" href="{{.URL}}">{{.Short}}</a>
+ </div>
+ {{end}}
+</div>
+{{else}}<div class="Box"><div class="blankslate">No commits.</div></div>{{end}}
+{{end}}{{end}}

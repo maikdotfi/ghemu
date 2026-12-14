@@ -12,20 +12,26 @@ import (
 )
 
 // Handler serves the REST API under /api/v3, ghemu's control API under
-// /_ghemu, and git everywhere else.
+// /_ghemu, git at /{owner}/{repo}.git, and the web UI everywhere else.
 func (e *Emulator) Handler() http.Handler {
 	api := http.NewServeMux()
 	e.routes(api)
 	ctl := http.NewServeMux()
 	e.controlRoutes(ctl)
+	ui := http.NewServeMux()
+	e.uiRoutes(ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; {
 		case p == "/api/v3" || strings.HasPrefix(p, "/api/v3/"):
 			api.ServeHTTP(w, r)
 		case strings.HasPrefix(p, "/_ghemu/"):
 			ctl.ServeHTTP(w, r)
-		default:
+		case strings.HasPrefix(p, "/avatars/u/"):
+			e.uiAvatar(w, r)
+		case gitPath.MatchString(p):
 			e.serveGit(w, r)
+		default:
+			ui.ServeHTTP(w, r)
 		}
 	})
 }

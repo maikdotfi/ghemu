@@ -1,0 +1,21 @@
+{{define "content"}}{{with .D}}
+<div class="subnav">
+ {{template "branches" .}}
+ <span class="mono" style="font-size:16px">{{range $i, $c := .Crumbs}}{{if $i}} / {{end}}{{if $c.URL}}<a href="{{$c.URL}}">{{$c.Name}}</a>{{else}}<strong>{{$c.Name}}</strong>{{end}}{{end}}</span>
+</div>
+{{with .Last}}{{if .SHA}}
+<div class="Box"><div class="Box-header" style="border-bottom:0;border-radius:6px">
+ {{template "avatar" .Author}} <strong>{{.Author}}</strong> <a class="muted" href="{{.URL}}">{{.Subject}}</a>
+ <span style="margin-left:auto" class="list-meta"><a class="mono muted" href="{{.URL}}">{{.Short}}</a> · <span title="{{.When.Full}}">{{.When}}</span></span>
+</div></div>
+{{end}}{{end}}
+<div class="Box">
+ <div class="Box-header"><span class="muted">{{if .Binary}}Binary file{{else}}{{plural (len .Lines) "line"}}{{end}} · {{.Size}}</span></div>
+ {{if .Binary}}<div class="blankslate">Binary file not shown.</div>
+ {{else if .Lines}}
+ <table class="code mono">{{range $i, $l := .Lines}}
+  <tr id="L{{inc $i}}"><td class="num"><a class="muted" href="#L{{inc $i}}">{{inc $i}}</a></td><td>{{$l}}</td></tr>{{end}}
+ </table>
+ {{else}}<div class="blankslate">This file is empty.</div>{{end}}
+</div>
+{{end}}{{end}}

@@ -4,7 +4,7 @@
 
 It is not meant to be general purpose (like my `kubemu` project is), instead it just implements whatever I need to.
 
-Plan is that it will also have a minimalistic UI, but it will never be _real_ in the sense that all security features and such would really work. It behaves like GitHub, but it can act in surprising ways under the hood that would be bad for actual forge.
+It has a minimalistic, read-only web UI, but it will never be _real_ in the sense that all security features and such would really work. It behaves like GitHub, but it can act in surprising ways under the hood that would be bad for actual forge.
 
 ## Status
 
@@ -157,6 +157,16 @@ new commits under `.github/workflows/` from a token without *Workflows*, with Gi
 `workflow_dispatch` (with its run's id), `repository_dispatch` and `workflow_run.completed`. Adding a label that is there emits
 nothing. Payloads are in the shape GitHub writes to `GITHUB_EVENT_PATH`. Each event records whether a
 `GITHUB_TOKEN` caused it, for part 2.
+
+## The web UI
+
+Open the emulator's base URL in a browser. The pages are laid out like GitHub's and live at GitHub's
+URLs, so every `html_url` ghemu returns opens one: the repos and recent events (`/`), an owner's repos
+(`/{owner}`), code (`/{o}/{r}`, `/tree/{ref}/{path}`, `/blob/{ref}/{path}`, `/commits/{ref}`,
+`/commit/{sha}`), issues and pull requests with their timeline, checks and diff (`/issues`, `/pulls`,
+`/issues/{n}`, `/pull/{n}`, `/pull/{n}/files`), and Actions (`/actions`, `/actions/runs/{id}`, its jobs
+and steps). Times are on the emulator's clock. The UI only reads: act through the REST API or git.
+Templates are embedded in the binary (`ui/`) and use no JavaScript.
 
 ## Actions
 

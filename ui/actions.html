@@ -1,0 +1,25 @@
+{{define "content"}}{{with .D}}
+<div class="layout">
+ <div class="side side-nav" style="width:256px">
+  <h2 style="font-size:20px;font-weight:400;margin:0 0 12px">Actions</h2>
+  <a href="/{{$.Repo.FullName}}/actions"{{if not .Workflow}} class="selected"{{end}}>All workflows</a>
+  {{range .Workflows}}<a href="/{{$.Repo.FullName}}/actions?workflow={{.URL}}"{{if eq .URL $.D.Workflow}} class="selected"{{end}}>{{.Name}}</a>{{end}}
+ </div>
+ <div class="grow">
+  <div class="Box">
+   <div class="Box-header"><strong>{{plural (len .Runs) "workflow run"}}</strong></div>
+   {{range .Runs}}
+   <div class="Box-row">
+    <span style="padding-top:2px">{{statusIcon .Status .Conclusion}}</span>
+    <div class="grow">
+     <a class="issue-title" style="font-size:14px" href="{{.URL}}">{{.Title}}</a>
+     <div class="list-meta"><strong>{{.Name}}</strong> #{{.Number}}: {{.Event}} by {{.Actor}} · {{statusText .Status .Conclusion}}</div>
+    </div>
+    {{if .Branch}}<span class="pill mono" style="color:#0969da">{{.Branch}}</span>{{end}}
+    <div class="list-meta" style="width:140px;text-align:right"><div title="{{.Created.Full}}">{{.Created}}</div><div>{{.Duration}}</div></div>
+   </div>
+   {{else}}<div class="blankslate">{{icon "play"}}<h3 style="color:#1f2328">No workflow runs yet</h3></div>{{end}}
+  </div>
+ </div>
+</div>
+{{end}}{{end}}

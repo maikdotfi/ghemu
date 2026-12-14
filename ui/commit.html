@@ -1,0 +1,14 @@
+{{define "content"}}{{with .D}}
+<div class="Box">
+ <div class="Box-body" style="background:#f6f8fa;border-bottom:1px solid #d1d9e0;border-radius:6px 6px 0 0">
+  <h2 style="margin:0;font-size:18px">{{.Subject}}</h2>
+  {{if .Body}}<pre style="white-space:pre-wrap;margin:8px 0 0">{{.Body}}</pre>{{end}}
+ </div>
+ <div class="Box-body list-meta" style="display:flex;gap:16px;align-items:center">
+  <span>{{template "avatar" .Author}} <strong>{{.Author}}</strong> committed <span title="{{.When.Full}}">{{.When}}</span></span>
+  <span style="margin-left:auto">{{if .Parents}}{{plural (len .Parents) "parent"}} {{range .Parents}}<a class="mono" href="{{.URL}}">{{.Name}}</a> {{end}}· {{end}}commit <span class="mono">{{.SHA}}</span></span>
+ </div>
+</div>
+<p class="muted">Showing {{plural (len .Files) "changed file"}} with <strong class="c-success">{{plural .Additions "addition"}}</strong> and <strong class="c-failure">{{plural .Deletions "deletion"}}</strong>.</p>
+{{template "diff" .Files}}
+{{end}}{{end}}

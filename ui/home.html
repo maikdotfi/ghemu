@@ -1,0 +1,32 @@
+{{define "content"}}{{with .D}}
+<div class="layout">
+ <div class="grow">
+  <div class="Box">
+   <div class="Box-header"><strong>{{if .Owner}}{{.Owner}}'s repositories{{else}}Repositories{{end}}</strong></div>
+   {{range .Repos}}
+   <div class="Box-row">
+    <span class="muted">{{icon "repo"}}</span>
+    <div class="grow">
+     <a class="issue-title" href="/{{.FullName}}">{{.FullName}}</a> <span class="pill">{{if .Private}}Private{{else}}Public{{end}}</span>
+     <div class="list-meta">{{icon "git-branch"}} {{.DefaultBranch}} · {{plural .OpenIssues "open issue"}} · {{plural .OpenPulls "open pull request"}} · Updated <span title="{{.Updated.Full}}">{{.Updated}}</span></div>
+    </div>
+   </div>
+   {{else}}<div class="blankslate">No repositories yet. Create one with <code>POST /_ghemu/repos</code> or a <code>--setup</code> file.</div>{{end}}
+  </div>
+ </div>
+ <div class="side">
+  <div class="Box">
+   <div class="Box-header"><strong>Recent events</strong></div>
+   {{range .Events}}
+   <div class="Box-row">
+    {{template "avatar" .Actor}}
+    <div class="grow">
+     <div><strong>{{.Actor}}</strong> <span class="mono">{{.Name}}{{if .Action}}.{{.Action}}{{end}}</span></div>
+     <div class="list-meta"><a href="{{.URL}}">{{.Repo}}{{if .Number}}#{{.Number}}{{end}}</a> · <span title="{{.When.Full}}">{{.When}}</span>{{if .ByGitHubToken}} · <span class="pill">GITHUB_TOKEN</span>{{end}}</div>
+    </div>
+   </div>
+   {{else}}<div class="blankslate">No events yet.</div>{{end}}
+  </div>
+ </div>
+</div>
+{{end}}{{end}}

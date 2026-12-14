@@ -1,0 +1,43 @@
+{{define "content"}}{{with .D}}
+<div class="layout">
+ <div class="grow">
+  <div class="subnav">
+   {{template "branches" .}}
+   {{if .Path}}<span class="mono" style="font-size:16px">{{range $i, $c := .Crumbs}}{{if $i}} / {{end}}{{if $c.URL}}<a href="{{$c.URL}}">{{$c.Name}}</a>{{else}}<strong>{{$c.Name}}</strong>{{end}}{{end}}</span>
+   {{else}}<span class="muted">{{icon "git-branch"}} {{len .Branches}} {{if eq (len .Branches) 1}}branch{{else}}branches{{end}}</span>{{end}}
+  </div>
+  <div class="Box">
+   <div class="Box-header">
+    {{with .Last}}{{if .SHA}}{{template "avatar" .Author}} <strong>{{.Author}}</strong> <a class="muted" href="{{.URL}}">{{.Subject}}</a>
+    <span style="margin-left:auto" class="list-meta"><a class="mono muted" href="{{.URL}}">{{.Short}}</a> · <span title="{{.When.Full}}">{{.When}}</span></span>{{end}}{{end}}
+    <a class="btn" href="/{{$.Repo.FullName}}/commits/{{.Ref}}">{{icon "history"}} {{plural .Commits "commit"}}</a>
+   </div>
+   {{if .Up}}<div class="Box-row"><a href="{{.Up}}">..</a></div>{{end}}
+   {{range .Entries}}
+   <div class="Box-row">
+    {{if .Dir}}<span style="color:#54aeff">{{icon "file-directory"}}</span>{{else}}<span class="muted">{{icon "file"}}</span>{{end}}
+    <a href="{{.URL}}" style="color:#1f2328">{{.Name}}</a>
+   </div>
+   {{end}}
+  </div>
+  {{if .Readme}}
+  <div class="Box">
+   <div class="Box-header"><strong>{{.ReadmeName}}</strong></div>
+   <div class="readme">{{.Readme}}</div>
+  </div>
+  {{end}}
+ </div>
+ {{if not .Path}}
+ <div class="side sidebar">
+  <section>
+   <h3>Clone</h3>
+   <input class="mono" style="width:100%;padding:5px 8px;border:1px solid #d1d9e0;border-radius:6px;background:#f6f8fa" readonly value="{{$.Repo.CloneURL}}">
+  </section>
+  <section>
+   <h3>About</h3>
+   <div class="muted">Default branch <code>{{$.Repo.DefaultBranch}}</code></div>
+  </section>
+ </div>
+ {{end}}
+</div>
+{{end}}{{end}}

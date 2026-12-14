@@ -1,0 +1,22 @@
+{{define "content"}}{{with .D}}
+{{$kind := "issues"}}{{if .Pulls}}{{$kind = "pulls"}}{{end}}
+<div class="Box">
+ <div class="Box-header">
+  <a href="?state=open" style="color:#1f2328{{if eq .State "open"}};font-weight:600{{end}}">{{if .Pulls}}{{icon "git-pull-request"}}{{else}}{{icon "issue-opened"}}{{end}} {{.Open}} Open</a>
+  <a href="?state=closed" style="color:#1f2328{{if eq .State "closed"}};font-weight:600{{end}}">{{icon "check"}} {{.Closed}} Closed</a>
+ </div>
+ {{range .Items}}
+ <div class="Box-row">
+  <span class="k-{{.Kind}}" style="padding-top:2px">{{icon .Kind}}</span>
+  <div class="grow">
+   <a class="issue-title" href="{{.URL}}">{{.Title}}</a>
+   {{range .Labels}}<span class="label" style="background:{{.Color}};color:{{.FG}}">{{.Name}}</span>{{end}}
+   <div class="list-meta">#{{.Number}} {{if eq .Kind "pr-merged"}}by {{.Author}} was merged <span title="{{.Closed.Full}}">{{.Closed}}</span>{{else if .Closed.T.IsZero}}opened <span title="{{.Opened.Full}}">{{.Opened}}</span> by {{.Author}}{{else}}by {{.Author}} was closed <span title="{{.Closed.Full}}">{{.Closed}}</span>{{end}}{{if eq .Kind "pr-draft"}} · Draft{{end}}</div>
+  </div>
+  {{if .Comments}}<a class="muted" href="{{.URL}}">{{icon "comment"}} {{.Comments}}</a>{{end}}
+ </div>
+ {{else}}
+ <div class="blankslate">{{if .Pulls}}{{icon "git-pull-request"}}{{else}}{{icon "issue-opened"}}{{end}}<h3 style="color:#1f2328">No {{.State}} {{if .Pulls}}pull requests{{else}}issues{{end}}</h3></div>
+ {{end}}
+</div>
+{{end}}{{end}}
