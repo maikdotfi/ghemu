@@ -81,6 +81,7 @@ go run ./cmd/ghemu serve --listen 127.0.0.1:3000 --setup ghemu.yaml
 | `--seed` | seed for minted tokens, delays and faults |
 | `--sofa` | the `sofa` binary: run workflows, starting it for each `sofa ...` step |
 | `--faults` | faults to inject, such as `duplicate_event=0.1,server_error=0.05` (kinds below) |
+| `--socket` | also serve on a Unix socket, for the `gh` CLI (below) |
 
 ```yaml
 users: [alice]
@@ -157,6 +158,32 @@ new commits under `.github/workflows/` from a token without *Workflows*, with Gi
 `workflow_dispatch` (with its run's id), `repository_dispatch` and `workflow_run.completed`. Adding a label that is there emits
 nothing. Payloads are in the shape GitHub writes to `GITHUB_EVENT_PATH`. Each event records whether a
 `GITHUB_TOKEN` caused it, for part 2.
+
+## The gh CLI
+
+The `gh` CLI works against ghemu for the everyday work of a person or a coding agent: `gh issue`
+(create, list, view, comment, edit, close, reopen, status), `gh label`, `gh pr` (create, list, view,
+diff, checks, comment, edit, review, ready, merge, checkout, close, reopen, status), `gh workflow`
+(list, view, run, enable, disable), `gh run` (list, view, `--log`, `--log-failed`, watch, rerun,
+cancel, delete) and `gh api`. For this ghemu serves GraphQL at `/api/graphql` (the part of GitHub's
+schema `gh` uses, plus the introspection it does to pick features) and the REST endpoints `gh` calls:
+`/user`, `/meta`, labels, branches and git refs, contents, workflows, runs, jobs and their logs.
+
+`gh` speaks only HTTPS to a GitHub Enterprise host, unless it is told to use a Unix socket, and it
+matches git remotes to its host without the port. So serve ghemu on a socket too, and point `gh` at
+the socket with the host of the clone URL:
+
+```sh
+ghemu serve --listen 127.0.0.1:3000 --socket /tmp/ghemu.sock --setup ghemu.yaml
+export GH_CONFIG_DIR=/tmp/gh GH_HOST=127.0.0.1 GH_ENTERPRISE_TOKEN=ghp_alice
+gh config set http_unix_socket /tmp/ghemu.sock
+git clone http://alice:ghp_alice@127.0.0.1:3000/kiesit/sopiix.git && cd sopiix
+gh pr list
+```
+
+Step output a Runner writes to `Job.Log` (`ExecRunner` writes it there) is the step's log. Not there:
+forks, review comments on lines, milestones, projects, releases, artifacts (always none), and
+`gh issue delete`. A field ghemu does not know is a GraphQL error, so a gap shows at once.
 
 ## The web UI
 

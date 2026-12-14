@@ -99,6 +99,7 @@ func serve(args []string) error {
 	seed := fs.Uint64("seed", 0, "seed for minted tokens, delays and faults (0: random)")
 	sofa := fs.String("sofa", "", "the sofa binary: run workflows, starting it for each `sofa ...` step (default: workflows don't run)")
 	faults := fs.String("faults", "", "faults to inject, as kind=probability,... (see the README)")
+	socket := fs.String("socket", "", "also serve on this Unix socket, for the gh CLI's http_unix_socket (see the README)")
 	_ = fs.Parse(args)
 
 	opts := ghemu.Options{DataDir: *data, MaxPerPage: *perPage, Seed: *seed}
@@ -149,6 +150,16 @@ func serve(args []string) error {
 	srv := &http.Server{Handler: emu.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
+	if *socket != "" {
+		_ = os.Remove(*socket)
+		ul, err := net.Listen("unix", *socket)
+		if err != nil {
+			return fmt.Errorf("--socket: %w", err)
+		}
+		defer os.Remove(*socket)
+		go func() { errc <- srv.Serve(ul) }()
+		fmt.Printf("  gh socket    %s\n", *socket)
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	select {

@@ -1,6 +1,7 @@
 package ghemu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -74,6 +75,7 @@ type job struct {
 type jobStep struct {
 	name, status, conclusion string
 	startedAt, completedAt   time.Time
+	log                      []byte // what the Runner wrote, served as the step's log
 }
 
 // stepResult is a Runner's answer for one step, waiting to be applied.
@@ -84,6 +86,7 @@ type stepResult struct {
 	st   *jobStep
 	i    int
 	code int
+	log  []byte
 }
 
 // Dispatch is a recorded workflow_dispatch request.
@@ -223,6 +226,9 @@ func (e *Emulator) dispatch(r *repo, act actor, wid, ref string, inputs map[stri
 	if !def.events["workflow_dispatch"] {
 		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Workflow does not have 'workflow_dispatch' trigger"}
 	}
+	if r.disabled[p] {
+		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Cannot trigger a 'workflow_dispatch' on a disabled workflow"}
+	}
 	var unexpected []string
 	for k := range inputs {
 		if _, ok := def.dispatch[k]; !ok {
@@ -311,7 +317,7 @@ func (e *Emulator) trigger(r *repo, ev Event) {
 	sha := e.branchSHA(r.gitDir, r.defaultBranch)
 	f := e.opts.Faults
 	for _, def := range e.workflowsAt(r, sha) {
-		if !def.matches(ev, p) {
+		if r.disabled[def.path] || !def.matches(ev, p) {
 			continue
 		}
 		branch, head := r.defaultBranch, sha
@@ -589,7 +595,10 @@ func (e *Emulator) runSteps(r *repo, ru *run, j *job, from int) {
 }
 
 func (e *Emulator) runStep(d stepResult, jb Job) {
+	var log bytes.Buffer
+	jb.Log = &log
 	d.code = e.opts.Runner(d.j.ctx, jb)
+	d.log = log.Bytes()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.busy--
@@ -606,7 +615,7 @@ func (e *Emulator) runStep(d stepResult, jb Job) {
 }
 
 func (e *Emulator) stepDone(d stepResult) {
-	d.st.status, d.st.completedAt = "completed", e.clock.Now()
+	d.st.status, d.st.completedAt, d.st.log = "completed", e.clock.Now(), d.log
 	switch {
 	case d.j.cancelled:
 		d.st.conclusion = "cancelled"
@@ -616,6 +625,7 @@ func (e *Emulator) stepDone(d stepResult) {
 		d.st.conclusion = "success"
 	default:
 		d.st.conclusion, d.j.failed = "failure", true
+		d.st.log = fmt.Appendf(d.st.log, "##[error]Process completed with exit code %d.\n", d.code)
 	}
 	e.runSteps(d.r, d.ru, d.j, d.i+1)
 }
@@ -731,6 +741,29 @@ func (e *Emulator) cancelRun(r *repo, ru *run) *Error {
 	return nil
 }
 
+// rerunRun runs a completed run again as its next attempt: its jobs start
+// over, and a stand-in CI run gets a fresh queued check run. e.mu must be
+// held.
+func (e *Emulator) rerunRun(r *repo, ru *run) *Error {
+	if ru.status != "completed" {
+		return &Error{Status: http.StatusForbidden, Message: "This workflow is already running"}
+	}
+	ru.attempt++
+	ru.jobs = nil
+	ru.startedAt = e.clock.Now()
+	e.setState(ru, "queued", "")
+	for _, cr := range r.checkRuns {
+		if cr.runID == ru.id && cr.sha == ru.headSHA {
+			e.addCheckRun(r, cr.sha, CheckRun{Name: cr.name, Status: "queued"}).runID = ru.id
+			return nil
+		}
+	}
+	if ru.def != nil && e.opts.Runner != nil {
+		e.startRun(r, ru)
+	}
+	return nil
+}
+
 func (e *Emulator) deleteRun(r *repo, ru *run) {
 	for _, j := range ru.jobs {
 		if j.status == "in_progress" {
@@ -782,6 +815,10 @@ func (e *Emulator) scheduleCron(r *repo, p string, spec *cronSpec, key string, f
 		}
 		if def == nil || e.repos[strings.ToLower(r.fullName())] != r {
 			delete(e.crons, key)
+			return
+		}
+		if r.disabled[p] {
+			e.scheduleCron(r, p, spec, key, slot)
 			return
 		}
 		if e.chance(e.opts.Faults.SkipCron) {

@@ -261,6 +261,18 @@ func (e *Emulator) commentJSON(r *repo, iss *issue, c *comment) obj {
 	}
 }
 
+func (e *Emulator) reviewJSON(r *repo, iss *issue, rv *review) obj {
+	ra := e.api() + "/repos/" + r.fullName()
+	ph := fmt.Sprintf("%s/%s/pull/%d", e.html(), r.fullName(), iss.number)
+	return obj{
+		"id": rv.id, "node_id": nodeID("PRR", rv.id), "user": e.userJSON(rv.user), "body": rv.body,
+		"state": rv.state, "html_url": fmt.Sprintf("%s#pullrequestreview-%d", ph, rv.id),
+		"pull_request_url":   fmt.Sprintf("%s/pulls/%d", ra, iss.number),
+		"author_association": authorAssociation(r, rv.user), "submitted_at": ts(rv.submittedAt), "commit_id": rv.commitSHA,
+		"_links": obj{"html": obj{"href": fmt.Sprintf("%s#pullrequestreview-%d", ph, rv.id)}, "pull_request": obj{"href": fmt.Sprintf("%s/pulls/%d", ra, iss.number)}},
+	}
+}
+
 func (e *Emulator) branchJSON(r *repo, ref, sha string) obj {
 	return obj{"label": r.owner.login + ":" + ref, "ref": ref, "sha": sha, "user": e.userJSON(r.owner), "repo": e.repoJSON(r)}
 }
@@ -317,20 +329,8 @@ func (e *Emulator) pullJSON(r *repo, iss *issue, full bool) obj {
 	if p.merged || iss.state != "open" {
 		o["mergeable"], o["rebaseable"], o["mergeable_state"] = nil, nil, "unknown"
 	} else {
-		_, ok, err := e.mergeTrees(r.gitDir, "", baseSHA, p.headSHA)
-		st, _ := e.mergeChecks(r, p.headSHA)
-		state := "clean"
-		switch {
-		case err != nil:
-			state = "unknown"
-		case !ok:
-			state = "dirty"
-		case st != ChecksSuccess:
-			state = "blocked"
-		case p.draft:
-			state = "draft"
-		}
-		o["mergeable"], o["rebaseable"], o["mergeable_state"] = err == nil && ok, err == nil && ok, state
+		ok, state := e.mergeState(r, iss)
+		o["mergeable"], o["rebaseable"], o["mergeable_state"] = ok, ok, state
 	}
 	commits, additions, deletions := 0, 0, 0
 	files, _ := e.prFiles(r, p)
@@ -546,11 +546,19 @@ func (e *Emulator) jobJSON(r *repo, ru *run, j *job) obj {
 }
 
 func (e *Emulator) workflowJSON(r *repo, ru *run) obj {
+	return e.workflowObj(r, ru.workflowID, ru.name, ru.path)
+}
+
+func (e *Emulator) workflowObj(r *repo, id int64, name, path string) obj {
 	ra := e.api() + "/repos/" + r.fullName()
+	state := "active"
+	if r.disabled[path] {
+		state = "disabled_manually"
+	}
 	return obj{
-		"id": ru.workflowID, "node_id": nodeID("W", ru.workflowID), "name": ru.name, "path": ru.path, "state": "active",
+		"id": id, "node_id": nodeID("W", id), "name": name, "path": path, "state": state,
 		"created_at": ts(r.createdAt), "updated_at": ts(r.createdAt),
-		"url": fmt.Sprintf("%s/actions/workflows/%d", ra, ru.workflowID), "html_url": e.html() + "/" + r.fullName() + "/blob/" + r.defaultBranch + "/" + ru.path,
-		"badge_url": e.html() + "/" + r.fullName() + "/workflows/" + ru.name + "/badge.svg",
+		"url": fmt.Sprintf("%s/actions/workflows/%d", ra, id), "html_url": e.html() + "/" + r.fullName() + "/blob/" + r.defaultBranch + "/" + path,
+		"badge_url": e.html() + "/" + r.fullName() + "/workflows/" + name + "/badge.svg",
 	}
 }

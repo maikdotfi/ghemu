@@ -33,6 +33,9 @@ type Job struct {
 	Env []string
 	// Dir is the job's workspace (GITHUB_WORKSPACE), an empty directory.
 	Dir string
+	// Log receives the step's output, which ghemu serves as the step's log
+	// (GET .../actions/runs/{id}/logs, gh run view --log).
+	Log io.Writer
 }
 
 // ExecRunner returns a Runner that runs each step as GitHub's runner does,
@@ -60,9 +63,16 @@ func ExecRunner(sofa string, out io.Writer) (Runner, error) {
 		cmd := exec.CommandContext(ctx, "bash", "-e", "-c", job.Command)
 		cmd.Dir = job.Dir
 		cmd.Env = append(append([]string{"HOME=" + os.Getenv("HOME")}, job.Env...), "PATH="+path)
-		if out != nil {
-			cmd.Stdout, cmd.Stderr = out, out
+		var w io.Writer = io.Discard
+		switch {
+		case out != nil && job.Log != nil:
+			w = io.MultiWriter(out, job.Log)
+		case out != nil:
+			w = out
+		case job.Log != nil:
+			w = job.Log
 		}
+		cmd.Stdout, cmd.Stderr = w, w
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 		cmd.WaitDelay = 5 * time.Second

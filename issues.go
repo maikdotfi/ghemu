@@ -28,8 +28,19 @@ type issue struct {
 	updatedAt   time.Time
 	closedAt    *time.Time
 	closedBy    *user
+	assignees   []*user
 	comments    []*comment
 	pr          *pull // nil for an issue
+}
+
+// review is a submitted pull request review.
+type review struct {
+	id          int64
+	user        *user
+	state       string // APPROVED, CHANGES_REQUESTED, COMMENTED
+	body        string
+	commitSHA   string
+	submittedAt time.Time
 }
 
 type comment struct {
@@ -51,6 +62,8 @@ type pull struct {
 	mergeSHA    string
 	mergedBy    *user
 	baseAtMerge string // the base branch's head before the merge
+	reviews     []*review
+	requested   []*user // requested reviewers who have not reviewed since
 }
 
 func validationFailed(errs ...map[string]any) *Error {
@@ -203,6 +216,221 @@ func (e *Emulator) editIssue(r *repo, iss *issue, act actor, ed issueEdit) *Erro
 	default:
 		return validationFailed(map[string]any{"resource": "Issue", "code": "invalid", "field": "state"})
 	}
+	return nil
+}
+
+// setLabels makes names the labels of iss, emitting unlabeled and labeled
+// for the difference.
+func (e *Emulator) setLabels(r *repo, iss *issue, act actor, names []string) {
+	keep := map[string]bool{}
+	for _, n := range names {
+		keep[strings.ToLower(n)] = true
+	}
+	for _, l := range append([]*label(nil), iss.labels...) {
+		if !keep[strings.ToLower(l.name)] {
+			_ = e.removeLabel(r, iss, act, l.name)
+		}
+	}
+	e.addLabels(r, iss, act, names)
+}
+
+// editComment changes a comment's body.
+func (e *Emulator) editComment(r *repo, iss *issue, c *comment, act actor, body string) *Error {
+	if body == "" {
+		return validationFailed(map[string]any{"resource": "IssueComment", "code": "missing_field", "field": "body"})
+	}
+	if body == c.body {
+		return nil
+	}
+	old := c.body
+	c.body, c.updatedAt = body, e.clock.Now()
+	e.emit(r, "issue_comment", "edited", act, obj{"issue": e.issueJSON(r, iss), "comment": e.commentJSON(r, iss, c), "changes": obj{"body": obj{"from": old}}})
+	return nil
+}
+
+// findComment finds a comment of r by id.
+func (r *repo) findComment(id int64) (*issue, *comment) {
+	for _, iss := range r.issues {
+		for _, c := range iss.comments {
+			if c.id == id {
+				return iss, c
+			}
+		}
+	}
+	return nil, nil
+}
+
+// mergeState is whether an open PR merges cleanly and what blocks it, as
+// REST's mergeable and mergeable_state: clean, dirty (conflicts), blocked
+// (checks), draft, or unknown. Closed PRs are unknown.
+func (e *Emulator) mergeState(r *repo, iss *issue) (mergeable bool, state string) {
+	p := iss.pr
+	if p.merged || iss.state != "open" {
+		return false, "unknown"
+	}
+	_, ok, err := e.mergeTrees(r.gitDir, "", e.branchSHA(r.gitDir, p.baseRef), p.headSHA)
+	st, _ := e.mergeChecks(r, p.headSHA)
+	switch {
+	case err != nil:
+		return false, "unknown"
+	case !ok:
+		return false, "dirty"
+	case st != ChecksSuccess:
+		return true, "blocked"
+	case p.draft:
+		return true, "draft"
+	}
+	return true, "clean"
+}
+
+// setAssignees makes users the assignees of iss, emitting assigned and
+// unassigned for the difference.
+func (e *Emulator) setAssignees(r *repo, iss *issue, act actor, users []*user) {
+	want := map[*user]bool{}
+	for _, u := range users {
+		want[u] = true
+	}
+	for _, u := range append([]*user(nil), iss.assignees...) {
+		if !want[u] {
+			e.unassign(r, iss, act, u)
+		}
+	}
+	for _, u := range users {
+		e.assign(r, iss, act, u)
+	}
+}
+
+func (e *Emulator) assign(r *repo, iss *issue, act actor, u *user) {
+	for _, x := range iss.assignees {
+		if x == u {
+			return
+		}
+	}
+	iss.assignees = append(iss.assignees, u)
+	e.touch(iss)
+	e.issueEvent(r, iss, "assigned", act, obj{"assignee": e.userJSON(u)})
+}
+
+func (e *Emulator) unassign(r *repo, iss *issue, act actor, u *user) {
+	for i, x := range iss.assignees {
+		if x == u {
+			iss.assignees = append(iss.assignees[:i:i], iss.assignees[i+1:]...)
+			e.touch(iss)
+			e.issueEvent(r, iss, "unassigned", act, obj{"assignee": e.userJSON(u)})
+			return
+		}
+	}
+}
+
+// requestReview asks u to review the PR. The author cannot be asked.
+func (e *Emulator) requestReview(r *repo, iss *issue, act actor, u *user) *Error {
+	if u == iss.user {
+		return validationFailed(map[string]any{"resource": "PullRequest", "code": "custom", "message": "Review cannot be requested from pull request author."})
+	}
+	for _, x := range iss.pr.requested {
+		if x == u {
+			return nil
+		}
+	}
+	iss.pr.requested = append(iss.pr.requested, u)
+	e.touch(iss)
+	e.issueEvent(r, iss, "review_requested", act, obj{"requested_reviewer": e.userJSON(u)})
+	return nil
+}
+
+func (e *Emulator) unrequestReview(r *repo, iss *issue, act actor, u *user) {
+	for i, x := range iss.pr.requested {
+		if x == u {
+			iss.pr.requested = append(iss.pr.requested[:i:i], iss.pr.requested[i+1:]...)
+			e.touch(iss)
+			e.issueEvent(r, iss, "review_request_removed", act, obj{"requested_reviewer": e.userJSON(u)})
+			return
+		}
+	}
+}
+
+// submitReview reviews the PR's head as the actor: event APPROVE,
+// REQUEST_CHANGES or COMMENT, as GitHub's API names them.
+func (e *Emulator) submitReview(r *repo, iss *issue, act actor, event, body string) (*review, *Error) {
+	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
+	switch {
+	case state == "":
+		return nil, validationFailed(map[string]any{"resource": "PullRequestReview", "field": "event", "code": "invalid"})
+	case iss.state != "open":
+		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Unprocessable Entity", Errors: []map[string]any{{"message": "Can not add a review to a closed pull request."}}}
+	case act.user == iss.user && state != "COMMENTED":
+		verb := map[string]string{"APPROVED": "approve", "CHANGES_REQUESTED": "request changes on"}[state]
+		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Unprocessable Entity", Errors: []map[string]any{{"message": "Can not " + verb + " your own pull request"}}}
+	case state != "APPROVED" && strings.TrimSpace(body) == "":
+		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Unprocessable Entity", Errors: []map[string]any{{"message": "Body can't be blank"}}}
+	}
+	rv := &review{id: e.newID(), user: act.user, state: state, body: body, commitSHA: iss.pr.headSHA, submittedAt: e.clock.Now()}
+	iss.pr.reviews = append(iss.pr.reviews, rv)
+	for i, x := range iss.pr.requested {
+		if x == act.user {
+			iss.pr.requested = append(iss.pr.requested[:i:i], iss.pr.requested[i+1:]...)
+			break
+		}
+	}
+	e.touch(iss)
+	e.emit(r, "pull_request_review", "submitted", act, obj{"review": e.reviewJSON(r, iss, rv), "pull_request": e.pullJSON(r, iss, false)})
+	return rv, nil
+}
+
+// reviewDecision is GitHub's: CHANGES_REQUESTED if anyone's latest
+// approving or blocking review requests changes, APPROVED if someone
+// approved, else "" (no review required).
+func reviewDecision(p *pull) string {
+	latest := map[*user]string{}
+	for _, rv := range p.reviews {
+		if rv.state == "APPROVED" || rv.state == "CHANGES_REQUESTED" {
+			latest[rv.user] = rv.state
+		}
+	}
+	d := ""
+	for _, st := range latest {
+		if st == "CHANGES_REQUESTED" {
+			return st
+		}
+		d = "APPROVED"
+	}
+	return d
+}
+
+// setDraft marks the PR as a draft or ready for review.
+func (e *Emulator) setDraft(r *repo, iss *issue, act actor, draft bool) *Error {
+	if iss.state != "open" {
+		return validationFailed(map[string]any{"resource": "PullRequest", "code": "custom", "message": "Pull request is closed"})
+	}
+	if iss.pr.draft == draft {
+		return nil
+	}
+	iss.pr.draft = draft
+	e.touch(iss)
+	action := "ready_for_review"
+	if draft {
+		action = "converted_to_draft"
+	}
+	e.issueEvent(r, iss, action, act, nil)
+	return nil
+}
+
+// setBase changes the branch the PR merges into.
+func (e *Emulator) setBase(r *repo, iss *issue, act actor, base string) *Error {
+	p := iss.pr
+	if base == "" || base == p.baseRef {
+		return nil
+	}
+	if p.merged || iss.state != "open" {
+		return validationFailed(map[string]any{"resource": "PullRequest", "code": "custom", "message": "Cannot change the base branch of a closed pull request."})
+	}
+	if e.branchSHA(r.gitDir, base) == "" {
+		return validationFailed(map[string]any{"resource": "PullRequest", "field": "base", "code": "invalid", "message": "Proposed base branch '" + base + "' was not found"})
+	}
+	old := p.baseRef
+	p.baseRef = base
+	e.touch(iss)
+	e.issueEvent(r, iss, "edited", act, obj{"changes": obj{"base": obj{"ref": obj{"from": old}, "sha": obj{"from": e.branchSHA(r.gitDir, old)}}}})
 	return nil
 }
 

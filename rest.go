@@ -1,11 +1,15 @@
 package ghemu
 
 import (
+	"archive/zip"
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	pathpkg "path"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +26,8 @@ func (e *Emulator) Handler() http.Handler {
 	e.uiRoutes(ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; {
+		case p == "/api/graphql" && r.Method == http.MethodPost:
+			e.serveGraphQL(w, r)
 		case p == "/api/v3" || strings.HasPrefix(p, "/api/v3/"):
 			api.ServeHTTP(w, r)
 		case strings.HasPrefix(p, "/_ghemu/"):
@@ -190,6 +196,12 @@ func (e *Emulator) respond(w http.ResponseWriter, r *http.Request, status int, b
 		w.WriteHeader(status)
 		return
 	}
+	if raw, ok := body.(rawBody); ok {
+		h.Set("Content-Type", raw.contentType)
+		w.WriteHeader(status)
+		_, _ = w.Write(raw.b)
+		return
+	}
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	b, _ := json.MarshalIndent(body, "", "  ")
 	w.WriteHeader(status)
@@ -246,6 +258,22 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "GET /", tok, func(c *call) (int, any, *Error) {
 		return http.StatusOK, obj{"current_user_url": e.api() + "/user"}, nil
 	})
+	// gh reads the GitHub Enterprise Server version to pick its features.
+	e.handle(mux, "GET /meta", tok, func(c *call) (int, any, *Error) {
+		return http.StatusOK, obj{"installed_version": "3.19.0", "verifiable_password_authentication": false}, nil
+	})
+
+	// Users
+	e.handle(mux, "GET /user", tok, func(c *call) (int, any, *Error) {
+		return http.StatusOK, e.userJSON(c.tok.user), nil
+	})
+	e.handle(mux, "GET /users/{login}", tok, func(c *call) (int, any, *Error) {
+		u := e.users[strings.ToLower(c.r.PathValue("login"))]
+		if u == nil {
+			return 0, nil, errNotFound
+		}
+		return http.StatusOK, e.userJSON(u), nil
+	})
 
 	// Apps
 	e.handle(mux, "GET /app", jwt, e.getApp)
@@ -258,6 +286,16 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	})
 	e.handle(mux, "GET /repos/{owner}/{repo}/collaborators/{user}/permission", tok, e.getPermission)
 
+	// Branches and refs
+	gitTok := routeOpts{auth: authToken, gitLock: true}
+	e.handle(mux, "GET /repos/{owner}/{repo}/branches", tok, e.listBranches)
+	e.handle(mux, "GET /repos/{owner}/{repo}/branches/{branch...}", tok, e.getBranch)
+	e.handle(mux, "GET /repos/{owner}/{repo}/git/ref/{ref...}", tok, e.getRef)
+	e.handle(mux, "GET /repos/{owner}/{repo}/git/matching-refs/{ref...}", tok, e.matchingRefs)
+	e.handle(mux, "POST /repos/{owner}/{repo}/git/refs", gitTok, e.createRef)
+	e.handle(mux, "PATCH /repos/{owner}/{repo}/git/refs/{ref...}", gitTok, e.updateRefREST)
+	e.handle(mux, "DELETE /repos/{owner}/{repo}/git/refs/{ref...}", gitTok, e.deleteRef)
+
 	// Issues, labels, comments
 	e.handle(mux, "POST /repos/{owner}/{repo}/issues", tok, e.createIssue)
 	e.handle(mux, "GET /repos/{owner}/{repo}/issues/{number}", tok, e.getIssue)
@@ -265,6 +303,11 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "POST /repos/{owner}/{repo}/issues/{number}/labels", tok, e.postLabels)
 	e.handle(mux, "DELETE /repos/{owner}/{repo}/issues/{number}/labels/{name}", tok, e.deleteLabel)
 	e.handle(mux, "POST /repos/{owner}/{repo}/issues/{number}/comments", tok, e.postComment)
+	e.handle(mux, "GET /repos/{owner}/{repo}/labels", tok, e.listLabels)
+	e.handle(mux, "POST /repos/{owner}/{repo}/labels", tok, e.createLabel)
+	e.handle(mux, "GET /repos/{owner}/{repo}/labels/{name}", tok, e.getLabel)
+	e.handle(mux, "PATCH /repos/{owner}/{repo}/labels/{name}", tok, e.updateLabel)
+	e.handle(mux, "DELETE /repos/{owner}/{repo}/labels/{name}", tok, e.deleteRepoLabel)
 
 	// Pull requests
 	e.handle(mux, "GET /repos/{owner}/{repo}/pulls", tok, e.listPulls)
@@ -283,6 +326,31 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "DELETE /repos/{owner}/{repo}/actions/runs/{id}", tok, e.deleteRunREST)
 	e.handle(mux, "POST /repos/{owner}/{repo}/actions/runs/{id}/cancel", tok, e.cancelRunREST)
 	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/jobs", tok, e.listJobs)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/workflows", tok, e.listWorkflows)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/workflows/{workflow}", tok, e.getWorkflow)
+	e.handle(mux, "PUT /repos/{owner}/{repo}/actions/workflows/{workflow}/enable", tok, e.enableWorkflow)
+	e.handle(mux, "PUT /repos/{owner}/{repo}/actions/workflows/{workflow}/disable", tok, e.enableWorkflow)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs", tok, e.listRuns)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs", tok, e.listRuns)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}", tok, e.getRun)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}/jobs", tok, e.listJobs)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/logs", tok, e.runLogs)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}/logs", tok, e.runLogs)
+	e.handle(mux, "POST /repos/{owner}/{repo}/actions/runs/{id}/force-cancel", tok, e.cancelRunREST)
+	e.handle(mux, "POST /repos/{owner}/{repo}/actions/runs/{id}/rerun", tok, e.rerunREST)
+	e.handle(mux, "POST /repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs", tok, e.rerunREST)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/jobs/{job}", tok, e.getJob)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/jobs/{job}/logs", tok, e.jobLogs)
+	e.handle(mux, "POST /repos/{owner}/{repo}/actions/jobs/{job}/rerun", tok, e.rerunJobREST)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/runs/{id}/artifacts", tok, e.noArtifacts)
+	e.handle(mux, "GET /repos/{owner}/{repo}/actions/artifacts", tok, e.noArtifacts)
+	e.handle(mux, "GET /repos/{owner}/{repo}/check-runs/{id}/annotations", tok, func(c *call) (int, any, *Error) {
+		return http.StatusOK, []any{}, nil
+	})
+
+	// Contents
+	e.handle(mux, "GET /repos/{owner}/{repo}/contents", tok, e.getContents)
+	e.handle(mux, "GET /repos/{owner}/{repo}/contents/{path...}", tok, e.getContents)
 	e.handle(mux, "POST /repos/{owner}/{repo}/dispatches", tok, e.postRepositoryDispatch)
 }
 
@@ -493,16 +561,7 @@ func (e *Emulator) patchIssue(c *call) (int, any, *Error) {
 		if err != nil {
 			return 0, nil, err
 		}
-		keep := map[string]bool{}
-		for _, n := range want {
-			keep[strings.ToLower(n)] = true
-		}
-		for _, l := range append([]*label(nil), iss.labels...) {
-			if !keep[strings.ToLower(l.name)] {
-				_ = e.removeLabel(c.repo, iss, act, l.name)
-			}
-		}
-		e.addLabels(c.repo, iss, act, want)
+		e.setLabels(c.repo, iss, act, want)
 	}
 	return http.StatusOK, e.issueJSON(c.repo, iss), nil
 }
@@ -591,6 +650,295 @@ func (e *Emulator) postComment(c *call) (int, any, *Error) {
 	}
 	c.w.Header().Set("Location", fmt.Sprintf("%s/repos/%s/issues/comments/%d", e.api(), c.repo.fullName(), cm.id))
 	return http.StatusCreated, e.commentJSON(c.repo, iss, cm), nil
+}
+
+// ---- branches and refs ----
+
+func (e *Emulator) branchObj(c *call, name, sha string) obj {
+	ra := e.api() + "/repos/" + c.repo.fullName()
+	return obj{
+		"name": name, "protected": false,
+		"commit": obj{"sha": sha, "url": ra + "/commits/" + sha},
+	}
+}
+
+func (e *Emulator) listBranches(c *call) (int, any, *Error) {
+	refs := e.refs(c.repo.gitDir)
+	names := make([]string, 0, len(refs))
+	for b := range refs {
+		names = append(names, b)
+	}
+	sort.Strings(names)
+	lo, hi := c.paginate(len(names))
+	out := []any{}
+	for _, b := range names[lo:hi] {
+		out = append(out, e.branchObj(c, b, refs[b]))
+	}
+	return http.StatusOK, out, nil
+}
+
+func (e *Emulator) getBranch(c *call) (int, any, *Error) {
+	name := c.r.PathValue("branch")
+	sha := e.branchSHA(c.repo.gitDir, name)
+	if sha == "" {
+		return 0, nil, &Error{Status: http.StatusNotFound, Message: "Branch not found"}
+	}
+	b := e.branchObj(c, name, sha)
+	b["_links"] = obj{"self": e.api() + "/repos/" + c.repo.fullName() + "/branches/" + name, "html": e.html() + "/" + c.repo.fullName() + "/tree/" + name}
+	return http.StatusOK, b, nil
+}
+
+func (e *Emulator) refJSON(c *call, ref, sha string) obj {
+	ra := e.api() + "/repos/" + c.repo.fullName()
+	return obj{
+		"ref": ref, "node_id": base64.StdEncoding.EncodeToString([]byte("0REF" + c.repo.fullName() + ":" + ref)),
+		"url":    ra + "/git/" + ref,
+		"object": obj{"type": "commit", "sha": sha, "url": ra + "/git/commits/" + sha},
+	}
+}
+
+// refParam is the URL's ref as a branch: "heads/x" or "refs/heads/x".
+func (c *call) refParam() (string, *Error) {
+	ref := strings.TrimPrefix(c.r.PathValue("ref"), "refs/")
+	b, ok := strings.CutPrefix(ref, "heads/")
+	if !ok || b == "" {
+		return "", &Error{Status: http.StatusUnprocessableEntity, Message: "Reference does not exist"}
+	}
+	return b, nil
+}
+
+func (e *Emulator) getRef(c *call) (int, any, *Error) {
+	b, err := c.refParam()
+	if err != nil {
+		return 0, nil, errNotFound
+	}
+	sha := e.branchSHA(c.repo.gitDir, b)
+	if sha == "" {
+		return 0, nil, errNotFound
+	}
+	return http.StatusOK, e.refJSON(c, "refs/heads/"+b, sha), nil
+}
+
+func (e *Emulator) matchingRefs(c *call) (int, any, *Error) {
+	prefix := strings.TrimPrefix(c.r.PathValue("ref"), "refs/")
+	refs := e.refs(c.repo.gitDir)
+	var names []string
+	for b := range refs {
+		if strings.HasPrefix("heads/"+b, prefix) {
+			names = append(names, b)
+		}
+	}
+	sort.Strings(names)
+	out := []any{}
+	for _, b := range names {
+		out = append(out, e.refJSON(c, "refs/heads/"+b, refs[b]))
+	}
+	return http.StatusOK, out, nil
+}
+
+// moveRef moves branch b from old ("" to create) to sha, or deletes it
+// when sha is "", and updates PRs. c.repo's git lock must be held.
+func (e *Emulator) moveRef(c *call, b, sha, old string) *Error {
+	before := e.refs(c.repo.gitDir)
+	var err error
+	if sha == "" {
+		_, err = e.runGit(c.repo.gitDir, nil, nil, "update-ref", "-d", "refs/heads/"+b, old)
+	} else {
+		err = e.updateRef(c.repo.gitDir, b, sha, old)
+	}
+	if err != nil {
+		return &Error{Status: http.StatusUnprocessableEntity, Message: "Reference update failed"}
+	}
+	e.refsChanged(c.repo, c.actor(), before, e.refs(c.repo.gitDir))
+	return nil
+}
+
+func (e *Emulator) createRef(c *call) (int, any, *Error) {
+	if err := c.need("contents", "write"); err != nil {
+		return 0, nil, err
+	}
+	var body struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	}
+	if err := c.decode(&body); err != nil {
+		return 0, nil, err
+	}
+	b, ok := strings.CutPrefix(body.Ref, "refs/heads/")
+	if !ok || b == "" {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Reference name must start with 'refs/' and have at least two slashes."}
+	}
+	if e.branchSHA(c.repo.gitDir, b) != "" {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Reference already exists"}
+	}
+	if !hexSHA.MatchString(body.SHA) || e.resolve(c.repo.gitDir, body.SHA) == "" {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Object does not exist"}
+	}
+	if err := e.moveRef(c, b, body.SHA, ""); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusCreated, e.refJSON(c, body.Ref, body.SHA), nil
+}
+
+func (e *Emulator) updateRefREST(c *call) (int, any, *Error) {
+	if err := c.need("contents", "write"); err != nil {
+		return 0, nil, err
+	}
+	b, err := c.refParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	var body struct {
+		SHA   string `json:"sha"`
+		Force bool   `json:"force"`
+	}
+	if err := c.decode(&body); err != nil {
+		return 0, nil, err
+	}
+	old := e.branchSHA(c.repo.gitDir, b)
+	if old == "" {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Reference does not exist"}
+	}
+	if e.resolve(c.repo.gitDir, body.SHA) == "" {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Object does not exist"}
+	}
+	if !body.Force && e.mergeBase(c.repo.gitDir, old, body.SHA) != old {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Update is not a fast forward"}
+	}
+	if err := e.moveRef(c, b, body.SHA, old); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, e.refJSON(c, "refs/heads/"+b, body.SHA), nil
+}
+
+func (e *Emulator) deleteRef(c *call) (int, any, *Error) {
+	if err := c.need("contents", "write"); err != nil {
+		return 0, nil, err
+	}
+	b, err := c.refParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	old := e.branchSHA(c.repo.gitDir, b)
+	if old == "" {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Reference does not exist"}
+	}
+	if b == c.repo.defaultBranch {
+		return 0, nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Cannot delete the default branch"}
+	}
+	if err := e.moveRef(c, b, "", old); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+// ---- labels ----
+
+func (e *Emulator) listLabels(c *call) (int, any, *Error) {
+	ls := make([]*label, 0, len(c.repo.labels))
+	for _, l := range c.repo.labels {
+		ls = append(ls, l)
+	}
+	sort.Slice(ls, func(i, j int) bool { return strings.ToLower(ls[i].name) < strings.ToLower(ls[j].name) })
+	lo, hi := c.paginate(len(ls))
+	return http.StatusOK, e.labelsJSON(c.repo, ls[lo:hi]), nil
+}
+
+func (c *call) label() (*label, *Error) {
+	name, _ := url.PathUnescape(c.r.PathValue("name"))
+	l := c.repo.labels[strings.ToLower(name)]
+	if l == nil {
+		return nil, errNotFound
+	}
+	return l, nil
+}
+
+func (e *Emulator) getLabel(c *call) (int, any, *Error) {
+	l, err := c.label()
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, labelJSON(e, c.repo, l), nil
+}
+
+type labelBody struct {
+	Name        *string `json:"name"`
+	NewName     *string `json:"new_name"`
+	Color       *string `json:"color"`
+	Description *string `json:"description"`
+}
+
+func (b labelBody) apply(l *label) {
+	if b.Color != nil {
+		l.color = strings.TrimPrefix(*b.Color, "#")
+	}
+	if b.Description != nil {
+		l.description = *b.Description
+	}
+}
+
+func (e *Emulator) createLabel(c *call) (int, any, *Error) {
+	if err := c.need("issues", "write"); err != nil {
+		return 0, nil, err
+	}
+	var b labelBody
+	if err := c.decode(&b); err != nil {
+		return 0, nil, err
+	}
+	if b.Name == nil || strings.TrimSpace(*b.Name) == "" {
+		return 0, nil, validationFailed(map[string]any{"resource": "Label", "field": "name", "code": "missing_field"})
+	}
+	if c.repo.labels[strings.ToLower(*b.Name)] != nil {
+		return 0, nil, validationFailed(map[string]any{"resource": "Label", "field": "name", "code": "already_exists"})
+	}
+	l := e.repoLabel(c.repo, *b.Name)
+	b.apply(l)
+	c.w.Header().Set("Location", labelJSON(e, c.repo, l)["url"].(string))
+	return http.StatusCreated, labelJSON(e, c.repo, l), nil
+}
+
+func (e *Emulator) updateLabel(c *call) (int, any, *Error) {
+	if err := c.need("issues", "write"); err != nil {
+		return 0, nil, err
+	}
+	l, err := c.label()
+	if err != nil {
+		return 0, nil, err
+	}
+	var b labelBody
+	if err := c.decode(&b); err != nil {
+		return 0, nil, err
+	}
+	if b.NewName != nil && *b.NewName != "" && *b.NewName != l.name {
+		if x := c.repo.labels[strings.ToLower(*b.NewName)]; x != nil && x != l {
+			return 0, nil, validationFailed(map[string]any{"resource": "Label", "field": "name", "code": "already_exists"})
+		}
+		delete(c.repo.labels, strings.ToLower(l.name))
+		l.name = *b.NewName
+		c.repo.labels[strings.ToLower(l.name)] = l
+	}
+	b.apply(l)
+	return http.StatusOK, labelJSON(e, c.repo, l), nil
+}
+
+func (e *Emulator) deleteRepoLabel(c *call) (int, any, *Error) {
+	if err := c.need("issues", "write"); err != nil {
+		return 0, nil, err
+	}
+	l, err := c.label()
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, iss := range c.repo.issues {
+		for i, x := range iss.labels {
+			if x == l {
+				iss.labels = append(iss.labels[:i:i], iss.labels[i+1:]...)
+				break
+			}
+		}
+	}
+	delete(c.repo.labels, strings.ToLower(l.name))
+	return http.StatusNoContent, nil, nil
 }
 
 // ---- pull requests ----
@@ -692,6 +1040,12 @@ func (e *Emulator) createPull(c *call) (int, any, *Error) {
 	return http.StatusCreated, e.pullJSON(c.repo, iss, true), nil
 }
 
+// rawBody is a response that is not JSON, such as a PR's diff.
+type rawBody struct {
+	contentType string
+	b           []byte
+}
+
 func (e *Emulator) getPull(c *call) (int, any, *Error) {
 	if err := c.need("pull_requests", "read"); err != nil {
 		return 0, nil, err
@@ -699,6 +1053,23 @@ func (e *Emulator) getPull(c *call) (int, any, *Error) {
 	iss, err := c.pull()
 	if err != nil {
 		return 0, nil, err
+	}
+	// Accept: application/vnd.github.v3.diff or .patch asks for the PR as
+	// text, as gh pr diff does.
+	accept := c.r.Header.Get("Accept")
+	if strings.Contains(accept, ".diff") || strings.Contains(accept, ".patch") {
+		mb := e.prMergeBase(c.repo, iss.pr)
+		args := []string{"diff", "--full-index", mb, iss.pr.headSHA}
+		ctype := "text/x-diff; charset=utf-8"
+		if strings.Contains(accept, ".patch") {
+			args = []string{"format-patch", "--stdout", mb + ".." + iss.pr.headSHA}
+			ctype = "text/x-patch; charset=utf-8"
+		}
+		out, gerr := e.runGitRaw(c.repo.gitDir, nil, nil, args...)
+		if mb == "" || gerr != nil {
+			return 0, nil, &Error{Status: http.StatusInternalServerError, Message: "could not compute the diff"}
+		}
+		return http.StatusOK, rawBody{ctype, out}, nil
 	}
 	return http.StatusOK, e.pullJSON(c.repo, iss, true), nil
 }
@@ -922,4 +1293,316 @@ func (e *Emulator) postRepositoryDispatch(c *call) (int, any, *Error) {
 		return 0, nil, err
 	}
 	return http.StatusNoContent, nil, nil
+}
+
+// ---- Actions, as gh run and gh workflow read them ----
+
+// repoWorkflows lists the workflows of the default branch, and those runs
+// were made for without a file (the stand-in CI runs), by path.
+func (e *Emulator) repoWorkflows(r *repo) (paths []string, names map[string]string) {
+	names = map[string]string{}
+	for _, def := range e.workflowsAt(r, e.branchSHA(r.gitDir, r.defaultBranch)) {
+		names[def.path] = def.name
+	}
+	for _, ru := range r.runs {
+		if _, ok := names[ru.path]; !ok {
+			names[ru.path] = ru.name
+		}
+	}
+	for p := range names {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths, names
+}
+
+// workflowParam finds the workflow the URL names, by id or file name.
+func (c *call) workflowParam() (string, string, *Error) {
+	p := c.e.workflowPath(c.repo, c.r.PathValue("workflow"))
+	_, names := c.e.repoWorkflows(c.repo)
+	name, ok := names[p]
+	if p == "" || !ok {
+		return "", "", errNotFound
+	}
+	return p, name, nil
+}
+
+func (e *Emulator) listWorkflows(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	paths, names := e.repoWorkflows(c.repo)
+	lo, hi := c.paginate(len(paths))
+	out := []any{}
+	for _, p := range paths[lo:hi] {
+		out = append(out, e.workflowObj(c.repo, e.workflowID(c.repo, p), names[p], p))
+	}
+	return http.StatusOK, obj{"total_count": len(paths), "workflows": out}, nil
+}
+
+func (e *Emulator) getWorkflow(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	p, name, err := c.workflowParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, e.workflowObj(c.repo, e.workflowID(c.repo, p), name, p), nil
+}
+
+// enableWorkflow serves both .../enable and .../disable.
+func (e *Emulator) enableWorkflow(c *call) (int, any, *Error) {
+	if err := c.need("actions", "write"); err != nil {
+		return 0, nil, err
+	}
+	p, _, err := c.workflowParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	if c.repo.disabled == nil {
+		c.repo.disabled = map[string]bool{}
+	}
+	if strings.HasSuffix(c.r.URL.Path, "/disable") {
+		c.repo.disabled[p] = true
+	} else {
+		delete(c.repo.disabled, p)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+// listRuns lists runs newest first, filtered as GitHub filters them: status
+// matches a status or a conclusion.
+func (e *Emulator) listRuns(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	wf := ""
+	if c.r.PathValue("workflow") != "" {
+		p, _, err := c.workflowParam()
+		if err != nil {
+			return 0, nil, err
+		}
+		wf = p
+	}
+	q := c.r.URL.Query()
+	var runs []*run
+	for _, ru := range c.repo.runs {
+		switch {
+		case wf != "" && ru.path != wf,
+			q.Get("branch") != "" && ru.headBranch != q.Get("branch"),
+			q.Get("event") != "" && ru.event != q.Get("event"),
+			q.Get("actor") != "" && !strings.EqualFold(ru.actor.login, q.Get("actor")),
+			q.Get("head_sha") != "" && ru.headSHA != q.Get("head_sha"),
+			q.Get("status") != "" && ru.status != q.Get("status") && ru.conclusion != q.Get("status"):
+			continue
+		}
+		runs = append(runs, ru)
+	}
+	sort.SliceStable(runs, func(i, j int) bool { return runs[i].id > runs[j].id })
+	lo, hi := c.paginate(len(runs))
+	out := []any{}
+	for _, ru := range runs[lo:hi] {
+		out = append(out, e.runJSON(c.repo, ru))
+	}
+	return http.StatusOK, obj{"total_count": len(runs), "workflow_runs": out}, nil
+}
+
+func (e *Emulator) rerunREST(c *call) (int, any, *Error) {
+	if err := c.need("actions", "write"); err != nil {
+		return 0, nil, err
+	}
+	ru, err := c.runParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := e.rerunRun(c.repo, ru); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusCreated, obj{}, nil
+}
+
+// jobParam finds the job the URL names, and its run.
+func (c *call) jobParam() (*run, *job, *Error) {
+	id, err := c.intParam("job")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, ru := range c.repo.runs {
+		for _, j := range ru.jobs {
+			if j.id == id {
+				return ru, j, nil
+			}
+		}
+	}
+	return nil, nil, errNotFound
+}
+
+func (e *Emulator) getJob(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	ru, j, err := c.jobParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, e.jobJSON(c.repo, ru, j), nil
+}
+
+// rerunJobREST reruns the job's whole run: ghemu runs jobs only as a run.
+func (e *Emulator) rerunJobREST(c *call) (int, any, *Error) {
+	if err := c.need("actions", "write"); err != nil {
+		return 0, nil, err
+	}
+	ru, _, err := c.jobParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := e.rerunRun(c.repo, ru); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusCreated, obj{}, nil
+}
+
+func (e *Emulator) noArtifacts(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, obj{"total_count": 0, "artifacts": []any{}}, nil
+}
+
+// jobLog is a job's log: each step's output under a group header, with
+// timestamps as GitHub writes them.
+func (e *Emulator) jobLog(j *job) []byte {
+	var b bytes.Buffer
+	for _, s := range j.steps {
+		e.stepLog(&b, s)
+	}
+	return b.Bytes()
+}
+
+func (e *Emulator) stepLog(b *bytes.Buffer, s *jobStep) {
+	at := s.startedAt.UTC().Format("2006-01-02T15:04:05.0000000Z")
+	fmt.Fprintf(b, "%s ##[group]%s\n", at, s.name)
+	for _, line := range strings.SplitAfter(string(s.log), "\n") {
+		if line != "" {
+			fmt.Fprintf(b, "%s %s", at, strings.TrimSuffix(line, "\n")+"\n")
+		}
+	}
+	fmt.Fprintf(b, "%s ##[endgroup]\n", at)
+}
+
+func (e *Emulator) jobLogs(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	_, j, err := c.jobParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, rawBody{"text/plain; charset=utf-8", e.jobLog(j)}, nil
+}
+
+// runLogs is the run's logs as GitHub zips them: "{n}_{job}.txt" for each
+// job, and "{job}/{n}_{step}.txt" for each step.
+func (e *Emulator) runLogs(c *call) (int, any, *Error) {
+	if err := c.need("actions", "read"); err != nil {
+		return 0, nil, err
+	}
+	ru, err := c.runParam()
+	if err != nil {
+		return 0, nil, err
+	}
+	if ru.status != "completed" {
+		return 0, nil, errNotFound
+	}
+	clean := strings.NewReplacer("/", "", ":", "")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(name string, b []byte) {
+		f, _ := zw.Create(name)
+		_, _ = f.Write(b)
+	}
+	for i, j := range ru.jobs {
+		write(fmt.Sprintf("%d_%s.txt", i, clean.Replace(j.name)), e.jobLog(j))
+		for n, s := range j.steps {
+			var b bytes.Buffer
+			e.stepLog(&b, s)
+			write(fmt.Sprintf("%s/%d_%s.txt", clean.Replace(j.name), n+1, clean.Replace(s.name)), b.Bytes())
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return 0, nil, &Error{Status: http.StatusInternalServerError, Message: err.Error()}
+	}
+	return http.StatusOK, rawBody{"application/zip", buf.Bytes()}, nil
+}
+
+// ---- contents ----
+
+// getContents serves a file (base64, or raw with Accept:
+// application/vnd.github.raw) or a directory listing, at ?ref= or the
+// default branch.
+func (e *Emulator) getContents(c *call) (int, any, *Error) {
+	if err := c.need("contents", "read"); err != nil {
+		return 0, nil, err
+	}
+	ref := c.r.URL.Query().Get("ref")
+	if ref == "" {
+		ref = c.repo.defaultBranch
+	}
+	sha := e.resolveCommit(c.repo, ref)
+	if sha == "" {
+		return 0, nil, &Error{Status: http.StatusNotFound, Message: "No commit found for the ref " + ref}
+	}
+	p := strings.Trim(c.r.PathValue("path"), "/")
+	ra := e.api() + "/repos/" + c.repo.fullName()
+	entry := func(typ, path, objSHA string, size int) obj {
+		u := ra + "/contents/" + path + "?ref=" + url.QueryEscape(ref)
+		h := e.html() + "/" + c.repo.fullName() + "/" + map[bool]string{true: "blob", false: "tree"}[typ == "file"] + "/" + ref + "/" + path
+		gitURL := ra + "/git/" + map[bool]string{true: "blobs", false: "trees"}[typ == "file"] + "/" + objSHA
+		var dl any
+		if typ == "file" {
+			dl = e.html() + "/" + c.repo.fullName() + "/raw/" + ref + "/" + path
+		}
+		return obj{
+			"type": typ, "name": pathpkg.Base(path), "path": path, "sha": objSHA, "size": size,
+			"url": u, "html_url": h, "git_url": gitURL, "download_url": dl,
+			"_links": obj{"self": u, "git": gitURL, "html": h},
+		}
+	}
+	spec := sha + ":" + p
+	typ, gerr := e.runGit(c.repo.gitDir, nil, nil, "cat-file", "-t", spec)
+	if gerr != nil {
+		return 0, nil, errNotFound
+	}
+	if typ == "tree" {
+		out, _ := e.runGit(c.repo.gitDir, nil, nil, "ls-tree", "-l", "-z", spec)
+		list := []any{}
+		for _, line := range strings.Split(out, "\x00") {
+			meta, name, ok := strings.Cut(line, "\t")
+			f := strings.Fields(meta)
+			if !ok || len(f) < 4 {
+				continue
+			}
+			size, _ := strconv.Atoi(f[3])
+			kind := map[string]string{"blob": "file", "tree": "dir", "commit": "submodule"}[f[1]]
+			list = append(list, entry(kind, strings.TrimPrefix(p+"/"+name, "/"), f[2], size))
+		}
+		return http.StatusOK, list, nil
+	}
+	b, _ := e.runGitRaw(c.repo.gitDir, nil, nil, "cat-file", "blob", spec)
+	if strings.Contains(c.r.Header.Get("Accept"), ".raw") {
+		return http.StatusOK, rawBody{"application/octet-stream", b}, nil
+	}
+	objSHA, _ := e.runGit(c.repo.gitDir, nil, nil, "rev-parse", spec)
+	enc := base64.StdEncoding.EncodeToString(b)
+	var lines strings.Builder
+	for len(enc) > 60 {
+		lines.WriteString(enc[:60] + "\n")
+		enc = enc[60:]
+	}
+	lines.WriteString(enc + "\n")
+	o := entry("file", p, objSHA, len(b))
+	o["encoding"], o["content"] = "base64", lines.String()
+	return http.StatusOK, o, nil
 }
