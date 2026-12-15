@@ -17,18 +17,20 @@ type Faults struct {
 	// starts 1 to 30 s after the first, with its own run id.
 	DuplicateEvent float64
 	// LateEvent starts the run an event triggers 5 s to LateEventMax
-	// (default 2 min) late.
+	// (default 2 min) late. A LateEventMax under 5 s is the exact delay.
 	LateEvent    float64
 	LateEventMax time.Duration
 	// DelayDispatch keeps a queued run waiting for a runner 10 s to
-	// DispatchDelayMax (default 5 min) longer.
+	// DispatchDelayMax (default 5 min) longer. A DispatchDelayMax under
+	// 10 s is the exact delay.
 	DelayDispatch    float64
 	DispatchDelayMax time.Duration
 	// CancelPending cancels a queued run before its jobs are created, as
 	// GitHub does when it drops a run.
 	CancelPending float64
 	// StatusLag makes GET /actions/runs/{id} report the run as it was 1 s
-	// to StatusLagMax (default 1 min) ago.
+	// to StatusLagMax (default 1 min) ago. A StatusLagMax under 1 s is the
+	// exact lag.
 	StatusLag    float64
 	StatusLagMax time.Duration
 	// ServerError answers a REST call with 500, 502 or 503 without doing it.

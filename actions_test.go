@@ -901,6 +901,28 @@ func TestActions09Faults(t *testing.T) {
 			t.Fatalf("faults %+v", f)
 		}
 	})
+	t.Run("maximum below the floor caps the delay", func(t *testing.T) {
+		w := newActionsWorld(t, newFake().run, ghemu.Faults{
+			DelayDispatch: 1, DispatchDelayMax: 3 * time.Second,
+			LateEvent: 1, LateEventMax: 3 * time.Second,
+		}, nil)
+		id := w.dispatch("sofa-reconcile.yml", nil)
+		n, _ := w.alice.OpenIssue(repoName, "Fix it", "body")
+		w.alice.AddLabels(repoName, n, "TODO")
+		w.clock.Advance(4 * time.Second)
+		started := false
+		for _, r := range w.emu.Runs(repoName) {
+			started = started || r.Event == "issues"
+		}
+		if !started {
+			t.Fatal("issues run not started 4s after a late event capped at 3s")
+		}
+		w.clock.Advance(6 * time.Second)
+		if ru, _ := w.getRun(id); ru.Status == "queued" {
+			t.Fatal("run still queued 10s after a dispatch delay capped at 3s")
+		}
+		w.emu.WaitJobs()
+	})
 	t.Run("event twice", func(t *testing.T) {
 		w := newActionsWorld(t, newFake().run, ghemu.Faults{DuplicateEvent: 1}, nil)
 		n, _ := w.alice.OpenIssue(repoName, "Fix it", "body")

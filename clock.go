@@ -135,10 +135,11 @@ func (e *Emulator) after(d time.Duration, f func()) {
 }
 
 // between returns a duration from lo to hi drawn from the seeded scheduler.
-// e.mu must be held.
+// hi wins over lo: a configured maximum below a fault's floor caps the
+// fault at that maximum. e.mu must be held.
 func (e *Emulator) between(lo, hi time.Duration) time.Duration {
 	if hi <= lo {
-		return lo
+		return hi
 	}
 	return lo + time.Duration(e.sched.Int64N(int64(hi-lo)+1))
 }
