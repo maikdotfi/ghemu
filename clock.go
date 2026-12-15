@@ -134,6 +134,14 @@ func (e *Emulator) after(d time.Duration, f func()) {
 	time.AfterFunc(d, run)
 }
 
+// fast divides one of ghemu's own waits by Options.Speed.
+func (e *Emulator) fast(d time.Duration) time.Duration {
+	if e.opts.Speed <= 0 {
+		return d
+	}
+	return time.Duration(float64(d) / e.opts.Speed)
+}
+
 // between returns a duration from lo to hi drawn from the seeded scheduler.
 // hi wins over lo: a configured maximum below a fault's floor caps the
 // fault at that maximum. e.mu must be held.

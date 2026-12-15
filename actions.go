@@ -428,7 +428,7 @@ func (e *Emulator) startRun(r *repo, ru *run) {
 			return
 		}
 	}
-	e.queue(r, ru, e.between(3*time.Second, 3500*time.Millisecond))
+	e.queue(r, ru, e.fast(e.between(3*time.Second, 3500*time.Millisecond)))
 }
 
 // queue makes the run queued; its jobs are created after d. e.mu must be held.
@@ -468,7 +468,7 @@ func (e *Emulator) createJobs(r *repo, ru *run) {
 				continue
 			}
 		}
-		e.after(e.between(2500*time.Millisecond, 3500*time.Millisecond), func() { e.startJob(r, ru, j) })
+		e.after(e.fast(e.between(2500*time.Millisecond, 3500*time.Millisecond)), func() { e.startJob(r, ru, j) })
 	}
 	e.maybeFinishRun(r, ru)
 }
@@ -713,7 +713,7 @@ func (e *Emulator) promote(r *repo, group string) {
 		next = x
 	}
 	if next != nil {
-		e.queue(r, next, e.between(time.Second, 1500*time.Millisecond))
+		e.queue(r, next, e.fast(e.between(time.Second, 1500*time.Millisecond)))
 	}
 }
 
@@ -804,7 +804,7 @@ func (e *Emulator) scheduleCron(r *repo, p string, spec *cronSpec, key string, f
 	if slot.IsZero() {
 		return
 	}
-	late := e.between(time.Minute, 10*time.Minute)
+	late := e.fast(e.between(time.Minute, 10*time.Minute))
 	e.after(slot.Add(late).Sub(e.clock.Now()), func() {
 		sha := e.branchSHA(r.gitDir, r.defaultBranch)
 		var def *workflowDef

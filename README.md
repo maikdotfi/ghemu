@@ -82,6 +82,7 @@ go run ./cmd/ghemu serve --listen 127.0.0.1:3000 --setup ghemu.yaml
 | `--sofa` | the `sofa` binary: run workflows, starting it for each `sofa ...` step |
 | `--faults` | faults to inject, such as `duplicate_event=0.1,server_error=0.05` (kinds below) |
 | `--socket` | also serve on a Unix socket, for the `gh` CLI (below) |
+| `--speed` | divide ghemu's own waits by this, such as `10` (below) |
 
 ```yaml
 users: [alice]
@@ -205,7 +206,9 @@ With `Options.Runner` (or `--sofa`), ghemu runs workflows as GitHub does for Sof
   workflows use: contexts (`github`, `inputs`, `secrets`, `env`), operators, and `contains`,
   `startsWith`, `endsWith`, `fromJSON`, `toJSON`, `format`, `join`.
 - **Timing**, as recorded on an idle queue: the run exists at once, its job is created about 3 s later
-  and starts about 3 s after that.
+  and starts about 3 s after that. `Options.Speed` (`--speed`) divides these waits, the wait of a
+  pending run in a concurrency group, cron's lateness and the `Retry-After` of `rate_limit`, to trade
+  realism for a faster suite; fault delays keep their own maximums.
 - **Concurrency groups:** one run active; a new run cancels the one pending before it (which ends with
   no jobs) and waits as `pending`; `cancel-in-progress: true` cancels the active one instead.
 - **Jobs.** Each step whose `run:` starts with `sofa` is handed to the Runner, with `GITHUB_*`, the
@@ -236,7 +239,7 @@ injected.
 | `cancelled_pending` | `CancelPending` | a queued run is cancelled before its jobs exist |
 | `status_lag` | `StatusLag` | `GET /actions/runs/{id}` shows the run as it was 1 s to `StatusLagMax` (1 min) ago |
 | `server_error` | `ServerError` | a REST call answers `500`, `502` or `503` and does nothing |
-| `rate_limit` | `RateLimit` | a REST call answers `429` with `Retry-After` and does nothing |
+| `rate_limit` | `RateLimit` | a REST call answers `429` with `Retry-After` (60 s ÷ `Speed`) and does nothing |
 | `expired_token` | `ExpireToken` | a new token stops working 30 s to 10 min after it is minted |
 | `push_race` | `PushRace` | a commit lands on a PR's head just before a merge through the API |
 | `skipped_cron` | `SkipCron` | a cron slot is dropped |

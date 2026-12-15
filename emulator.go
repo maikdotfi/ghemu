@@ -54,6 +54,13 @@ type Options struct {
 	Runner Runner
 	// Faults are the faults to inject, drawn from Seed.
 	Faults Faults
+	// Speed divides ghemu's own waits: a run queued before its jobs exist,
+	// a job waiting for a runner, a pending run in a concurrency group,
+	// cron firing after its slot, and the Retry-After of the RateLimit
+	// fault (whole seconds, at least 1). Fault delays with a ...Max field
+	// keep that maximum. Zero means 1, GitHub's timing; 10 makes a run's
+	// 6 s from dispatch to running about 0.6 s.
+	Speed float64
 }
 
 // Emulator is one emulated GitHub. All its methods are safe for concurrent use.

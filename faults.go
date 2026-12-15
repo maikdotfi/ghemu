@@ -2,6 +2,7 @@ package ghemu
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,7 +36,8 @@ type Faults struct {
 	StatusLagMax time.Duration
 	// ServerError answers a REST call with 500, 502 or 503 without doing it.
 	ServerError float64
-	// RateLimit answers a REST call with 429 and Retry-After without doing it.
+	// RateLimit answers a REST call with 429 and Retry-After without doing
+	// it. Retry-After is 60 s divided by Options.Speed.
 	RateLimit float64
 	// ExpireToken makes a new installation token or GITHUB_TOKEN stop
 	// working 30 s to 10 min after it is minted, while its expires_at still
@@ -148,7 +150,8 @@ func (e *Emulator) apiFault(c *call) *Error {
 	}
 	if e.chance(f.RateLimit) {
 		e.fault("rate_limit", nil, 0, what+" answered 429")
-		c.w.Header().Set("Retry-After", "60")
+		wait := max(1, int64(math.Ceil(e.fast(time.Minute).Seconds())))
+		c.w.Header().Set("Retry-After", strconv.FormatInt(wait, 10))
 		return &Error{Status: http.StatusTooManyRequests, Message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}
 	}
 	return nil

@@ -923,6 +923,21 @@ func TestActions09Faults(t *testing.T) {
 		}
 		w.emu.WaitJobs()
 	})
+	t.Run("speed divides the queue and job start waits", func(t *testing.T) {
+		for _, speed := range []float64{0, 10} {
+			w := newWorld(t, func(o *ghemu.Options, ro *ghemu.RepoOptions) {
+				o.Runner, o.Speed = newFake().run, speed
+				ro.Files[".github/workflows/sofa-reconcile.yml"] = reconcileWF
+			})
+			id := w.dispatch("sofa-reconcile.yml", nil)
+			w.clock.Advance(700 * time.Millisecond) // 10x: at most 0.35 s queued + 0.35 s to start
+			w.emu.WaitJobs()
+			ru, _ := w.getRun(id)
+			if done := str(ru.Conclusion) == "success"; done != (speed == 10) {
+				t.Fatalf("speed %v, after 0.7s: %s %s", speed, ru.Status, str(ru.Conclusion))
+			}
+		}
+	})
 	t.Run("event twice", func(t *testing.T) {
 		w := newActionsWorld(t, newFake().run, ghemu.Faults{DuplicateEvent: 1}, nil)
 		n, _ := w.alice.OpenIssue(repoName, "Fix it", "body")
@@ -1009,8 +1024,15 @@ func TestFaults(t *testing.T) {
 		}
 		w.emu.SetFaults(ghemu.Faults{RateLimit: 1})
 		r = w.call("GET", "/repos/"+repoName, w.token, nil)
-		if r.status != 429 || r.header.Get("Retry-After") == "" {
+		if r.status != 429 || r.header.Get("Retry-After") != "60" {
 			t.Fatalf("status %d, Retry-After %q", r.status, r.header.Get("Retry-After"))
+		}
+		for speed, want := range map[float64]string{7: "9", 1000: "1"} { // rounded up, at least 1
+			fast := newWorld(t, func(o *ghemu.Options, _ *ghemu.RepoOptions) { o.Speed = speed })
+			fast.emu.SetFaults(ghemu.Faults{RateLimit: 1})
+			if got := fast.call("GET", "/repos/"+repoName, fast.token, nil).header.Get("Retry-After"); got != want {
+				t.Fatalf("speed %v: Retry-After %q, want %q", speed, got, want)
+			}
 		}
 		w.emu.SetFaults(ghemu.Faults{})
 		w.wantStatus(w.call("GET", "/repos/"+repoName, w.token, nil), 200)

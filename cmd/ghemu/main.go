@@ -100,9 +100,10 @@ func serve(args []string) error {
 	sofa := fs.String("sofa", "", "the sofa binary: run workflows, starting it for each `sofa ...` step (default: workflows don't run)")
 	faults := fs.String("faults", "", "faults to inject, as kind=probability,... (see the README)")
 	socket := fs.String("socket", "", "also serve on this Unix socket, for the gh CLI's http_unix_socket (see the README)")
+	speed := fs.Float64("speed", 1, "divide ghemu's own waits (queue, job start, cron lateness, Retry-After) by this")
 	_ = fs.Parse(args)
 
-	opts := ghemu.Options{DataDir: *data, MaxPerPage: *perPage, Seed: *seed}
+	opts := ghemu.Options{DataDir: *data, MaxPerPage: *perPage, Seed: *seed, Speed: *speed}
 	if *sofa != "" {
 		r, err := ghemu.ExecRunner(*sofa, os.Stderr)
 		if err != nil {
