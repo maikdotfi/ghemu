@@ -129,8 +129,9 @@ REST at `/api/v3`, everything in `docs/github.md` part 1:
   `PATCH` (close), `GET`.
 - A path or method ghemu does not serve answers `404 {"message": "Not Found"}`, as GitHub does.
 - **PRs:** find by head (`state`, `sort`, `direction`, `base`), files, merge (`merge`, `squash`,
-  `rebase`; `405` while checks are pending or failing or on a conflict, `409` when `sha` is not the head),
-  create (`422` for a duplicate head or no commits).
+  `rebase`; `405` while checks are pending or failing or on a conflict, `409` when `sha` is not the head;
+  a merge into the default branch closes the issues the body names with `close`, `fixes`, `resolved`
+  and the like, followed by `#N`), create (`422` for a duplicate head or no commits).
 - **Checks:** check runs (latest per name) and the combined status, of a sha or a branch.
 - **Actions:** `workflow_dispatch` (checked against the workflow file at `ref`: `404` missing, `422`
   without the trigger or with wrong inputs; `200` with the run's id for `return_run_details`),

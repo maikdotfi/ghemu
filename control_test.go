@@ -152,6 +152,36 @@ func TestMergeMethods(t *testing.T) {
 	}
 }
 
+// Merging a PR into the default branch closes the issues its body names with
+// a closing keyword; merging into another branch closes none.
+func TestMergeClosesReferencedIssues(t *testing.T) {
+	w := newWorld(t)
+	for i := 1; i <= 5; i++ {
+		if _, err := w.alice.OpenIssue(repoName, "issue", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.alice.Commit(repoName, ghemu.CommitOptions{Branch: "f", Files: map[string]string{"f": "f"}})
+	mustGit(t, w.emu.GitDir(repoName), "update-ref", "refs/heads/other", "refs/heads/main")
+	side, _ := w.alice.OpenPR(repoName, ghemu.PROptions{Title: "side", Body: "Fixes #5", Head: "f", Base: "other"})
+	w.alice.Commit(repoName, ghemu.CommitOptions{Branch: "g", Files: map[string]string{"g": "g"}})
+	pr, _ := w.alice.OpenPR(repoName, ghemu.PROptions{Title: "t", Head: "g",
+		Body: "FIXES #1, closes: #2 and\nResolved\t#3. Unfixes #4, see #4, fix #4x, closes #99"})
+	for _, n := range []int{side, pr} {
+		if _, err := w.alice.Merge(repoName, n, "merge"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n, want := range map[int]string{1: "closed", 2: "closed", 3: "closed", 4: "open", 5: "open"} {
+		if iss, _ := w.emu.Issue(repoName, n); iss.State != want {
+			t.Errorf("#%d is %s, want %s", n, iss.State, want)
+		}
+	}
+	if ev, _ := w.emu.LastEvent(); ev.Name != "issues" || ev.Action != "closed" || ev.Actor != "alice" {
+		t.Fatalf("last event %s %s by %s", ev.Name, ev.Action, ev.Actor)
+	}
+}
+
 // A conflicting PR is not mergeable (405).
 func TestMergeConflict(t *testing.T) {
 	w := newWorld(t)

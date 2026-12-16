@@ -3,6 +3,7 @@ package ghemu
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -612,8 +613,21 @@ func (e *Emulator) mergePR(r *repo, iss *issue, act actor, sha, method, title, m
 	e.touch(iss)
 	e.refsChanged(r, act, before, e.refs(r.gitDir))
 	e.issueEvent(r, iss, "closed", act, nil)
+	if p.baseRef == r.defaultBranch {
+		for _, m := range closingRef.FindAllStringSubmatch(iss.body, -1) {
+			n, _ := strconv.Atoi(m[1])
+			if ref := r.issue(n); ref != nil && ref.pr == nil {
+				closed := "closed"
+				e.editIssue(r, ref, act, issueEdit{state: &closed})
+			}
+		}
+	}
 	return newSHA, nil
 }
+
+// closingRef matches the keywords by which a PR merged into the default
+// branch closes an issue, such as "Fixes #12" or "closes: #3".
+var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b`)
 
 // ---- Go API: acting as a human ----
 
