@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Handler serves the REST API under /api/v3, ghemu's control API under
@@ -255,8 +256,12 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	tok := routeOpts{auth: authToken}
 	jwt := routeOpts{auth: authJWT}
 
-	e.handle(mux, "GET /", tok, func(c *call) (int, any, *Error) {
+	e.handle(mux, "GET /{$}", tok, func(c *call) (int, any, *Error) {
 		return http.StatusOK, obj{"current_user_url": e.api() + "/user"}, nil
+	})
+	// GitHub answers a path or method it does not serve with a JSON 404.
+	mux.HandleFunc("/api/v3/", func(w http.ResponseWriter, r *http.Request) {
+		e.respond(w, r, 0, nil, errNotFound)
 	})
 	// gh reads the GitHub Enterprise Server version to pick its features.
 	e.handle(mux, "GET /meta", tok, func(c *call) (int, any, *Error) {
@@ -297,11 +302,13 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "DELETE /repos/{owner}/{repo}/git/refs/{ref...}", gitTok, e.deleteRef)
 
 	// Issues, labels, comments
+	e.handle(mux, "GET /repos/{owner}/{repo}/issues", tok, e.listIssues)
 	e.handle(mux, "POST /repos/{owner}/{repo}/issues", tok, e.createIssue)
 	e.handle(mux, "GET /repos/{owner}/{repo}/issues/{number}", tok, e.getIssue)
 	e.handle(mux, "PATCH /repos/{owner}/{repo}/issues/{number}", tok, e.patchIssue)
 	e.handle(mux, "POST /repos/{owner}/{repo}/issues/{number}/labels", tok, e.postLabels)
 	e.handle(mux, "DELETE /repos/{owner}/{repo}/issues/{number}/labels/{name}", tok, e.deleteLabel)
+	e.handle(mux, "GET /repos/{owner}/{repo}/issues/{number}/comments", tok, e.listComments)
 	e.handle(mux, "POST /repos/{owner}/{repo}/issues/{number}/comments", tok, e.postComment)
 	e.handle(mux, "GET /repos/{owner}/{repo}/labels", tok, e.listLabels)
 	e.handle(mux, "POST /repos/{owner}/{repo}/labels", tok, e.createLabel)
@@ -534,6 +541,82 @@ func (e *Emulator) getIssue(c *call) (int, any, *Error) {
 	return http.StatusOK, e.issueJSON(c.repo, iss), nil
 }
 
+// listIssues lists issues and pull requests, newest first, as GitHub does.
+func (e *Emulator) listIssues(c *call) (int, any, *Error) {
+	if err := c.need("issues", "read"); err != nil {
+		return 0, nil, err
+	}
+	q := c.r.URL.Query()
+	state := q.Get("state")
+	if state == "" {
+		state = "open"
+	}
+	if state != "open" && state != "closed" && state != "all" {
+		return 0, nil, validationFailed(map[string]any{"resource": "Issue", "field": "state", "code": "invalid"})
+	}
+	var since time.Time
+	if s := q.Get("since"); s != "" {
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return 0, nil, validationFailed(map[string]any{"resource": "Issue", "field": "since", "code": "invalid"})
+		}
+		since = t
+	}
+	var want []string
+	for _, l := range strings.Split(q.Get("labels"), ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			want = append(want, l)
+		}
+	}
+	var out []*issue
+	for _, iss := range c.repo.issues {
+		if state != "all" && iss.state != state || iss.updatedAt.Before(since) || !hasLabels(iss, want) {
+			continue
+		}
+		switch a := q.Get("assignee"); a {
+		case "":
+		case "*", "none":
+			if (len(iss.assignees) > 0) != (a == "*") {
+				continue
+			}
+		default:
+			if !hasAssignee(iss, a) {
+				continue
+			}
+		}
+		if a := q.Get("creator"); a != "" && !strings.EqualFold(iss.user.login, a) {
+			continue
+		}
+		if a := q.Get("mentioned"); a != "" && !mentions(iss, a) {
+			continue
+		}
+		out = append(out, iss)
+	}
+	sortBy := q.Get("sort")
+	asc := q.Get("direction") == "asc"
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		less := a.number < b.number
+		switch sortBy {
+		case "updated":
+			if !a.updatedAt.Equal(b.updatedAt) {
+				less = a.updatedAt.Before(b.updatedAt)
+			}
+		case "comments":
+			if len(a.comments) != len(b.comments) {
+				less = len(a.comments) < len(b.comments)
+			}
+		}
+		return less == asc
+	})
+	lo, hi := c.paginate(len(out))
+	res := []any{}
+	for _, iss := range out[lo:hi] {
+		res = append(res, e.issueJSON(c.repo, iss))
+	}
+	return http.StatusOK, res, nil
+}
+
 func (e *Emulator) patchIssue(c *call) (int, any, *Error) {
 	iss, err := c.issue()
 	if err != nil {
@@ -628,6 +711,37 @@ func (e *Emulator) deleteLabel(c *call) (int, any, *Error) {
 		return 0, nil, err
 	}
 	return http.StatusOK, e.labelsJSON(c.repo, iss.labels), nil
+}
+
+// listComments lists an issue's or PR's comments, oldest first.
+func (e *Emulator) listComments(c *call) (int, any, *Error) {
+	iss, err := c.issue()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := c.needIssue(iss, "read"); err != nil {
+		return 0, nil, err
+	}
+	var since time.Time
+	if s := c.r.URL.Query().Get("since"); s != "" {
+		t, perr := time.Parse(time.RFC3339, s)
+		if perr != nil {
+			return 0, nil, validationFailed(map[string]any{"resource": "IssueComment", "field": "since", "code": "invalid"})
+		}
+		since = t
+	}
+	var cms []*comment
+	for _, cm := range iss.comments {
+		if !cm.updatedAt.Before(since) {
+			cms = append(cms, cm)
+		}
+	}
+	lo, hi := c.paginate(len(cms))
+	res := []any{}
+	for _, cm := range cms[lo:hi] {
+		res = append(res, e.commentJSON(c.repo, iss, cm))
+	}
+	return http.StatusOK, res, nil
 }
 
 func (e *Emulator) postComment(c *call) (int, any, *Error) {

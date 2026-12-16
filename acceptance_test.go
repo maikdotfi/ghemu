@@ -622,6 +622,9 @@ func TestAcceptance12Paging(t *testing.T) {
 	if got := follow("/repos/" + repoName + "/pulls?state=all&per_page=100"); len(got) != 3 {
 		t.Fatalf("%d pulls", len(got))
 	}
+	if got := follow("/repos/" + repoName + "/issues?state=all&per_page=100"); len(got) != 3 {
+		t.Fatalf("%d issues", len(got))
+	}
 	// A list that fits on one page has no Link.
 	r := w.call("GET", "/repos/"+repoName+"/pulls?head=kiesit:many&state=all", w.token, nil)
 	if r.header.Get("Link") != "" {

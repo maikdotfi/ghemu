@@ -124,7 +124,10 @@ REST at `/api/v3`, everything in `docs/github.md` part 1:
 - **Apps:** `GET /repos/{o}/{r}/installation` and `POST /app/installations/{id}/access_tokens` (JWT).
   JWTs are checked: RS256 by the App's key, `iss`, `iat` in the past, `exp` in the future and at most 10
   minutes after `iat`. Installation tokens last an hour (`Options.TokenTTL`).
-- **Issues:** labels (add, remove: `404` when absent), comments, `PATCH` (close), `GET`.
+- **Issues:** list (issues and PRs, newest first: `state`, `labels`, `sort`, `direction`, `since`,
+  `assignee`, `creator`, `mentioned`), labels (add, remove: `404` when absent), comments (list, add),
+  `PATCH` (close), `GET`.
+- A path or method ghemu does not serve answers `404 {"message": "Not Found"}`, as GitHub does.
 - **PRs:** find by head (`state`, `sort`, `direction`, `base`), files, merge (`merge`, `squash`,
   `rebase`; `405` while checks are pending or failing or on a conflict, `409` when `sha` is not the head),
   create (`422` for a duplicate head or no commits).
