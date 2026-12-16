@@ -79,7 +79,10 @@
   {{end}}
  </div>
  <div class="side sidebar">
-  <section><h3>Labels</h3>{{range .Labels}}<span class="label" style="background:{{.Color}};color:{{.FG}}">{{.Name}}</span> {{else}}<span class="muted">None yet</span>{{end}}</section>
+  <section><h3>Labels</h3>
+   {{range .Labels}}<form class="label-form" method="post" action="{{$.D.URL}}/labels"><input type="hidden" name="remove" value="{{.Name}}"><span class="label" style="background:{{.Color}};color:{{.FG}}">{{.Name}}<button type="submit" class="label-x" title="Remove {{.Name}}" aria-label="Remove {{.Name}}">×</button></span></form> {{else}}<span class="muted">None yet</span>{{end}}
+   <form class="label-add" method="post" action="{{.URL}}/labels"><input name="add" placeholder="Add a label" aria-label="Add a label" required> <button type="submit" class="btn">Add</button></form>
+  </section>
   <section><h3>{{plural (len .Participants) "participant"}}</h3>{{range .Participants}}<span title="{{.}}">{{template "avatar" .}}</span> {{end}}</section>
  </div>
 </div>

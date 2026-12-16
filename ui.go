@@ -18,9 +18,10 @@ import (
 	"time"
 )
 
-// The web UI: read-only pages laid out like GitHub's, at GitHub's URLs, so
+// The web UI: pages laid out like GitHub's, at GitHub's URLs, so
 // the html_url of everything ghemu returns opens in a browser. The templates
-// are embedded and the pages use no JavaScript.
+// are embedded and the pages use no JavaScript. The pages only read, except
+// for the label forms on issues and PRs.
 
 //go:embed ui/*.html
 var uiFS embed.FS
@@ -63,6 +64,40 @@ func (e *Emulator) uiRoutes(mux *http.ServeMux) {
 	} {
 		mux.HandleFunc("GET "+p, h)
 	}
+	mux.HandleFunc("POST /{owner}/{repo}/issues/{n}/labels", e.uiLabel)
+	mux.HandleFunc("POST /{owner}/{repo}/pull/{n}/labels", e.uiLabel)
+}
+
+// uiLabel adds the form's "add" label to an issue or PR, or removes its
+// "remove" label, as the repo owner (the UI has no signed-in user), then
+// goes back to the page.
+func (e *Emulator) uiLabel(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.PathValue("n"))
+	e.mu.Lock()
+	rp := e.repoFor(r.PathValue("owner"), r.PathValue("repo"))
+	var iss *issue
+	if rp != nil {
+		iss = rp.issue(n)
+	}
+	if iss == nil {
+		e.mu.Unlock()
+		e.uiNotFound(w)
+		return
+	}
+	act := actor{user: rp.owner}
+	if name := strings.TrimSpace(r.FormValue("add")); name != "" {
+		e.addLabels(rp, iss, act, []string{name})
+	}
+	if name := r.FormValue("remove"); name != "" {
+		_ = e.removeLabel(rp, iss, act, name) // already gone: nothing to do
+	}
+	kind := "/issues/"
+	if iss.pr != nil {
+		kind = "/pull/"
+	}
+	url := "/" + rp.fullName() + kind + strconv.Itoa(n)
+	e.mu.Unlock()
+	http.Redirect(w, r, url, http.StatusSeeOther)
 }
 
 // ---- rendering ----

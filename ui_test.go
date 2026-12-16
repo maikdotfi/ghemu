@@ -3,6 +3,7 @@ package ghemu_test
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -54,4 +55,62 @@ func TestUIServesHTMLURLs(t *testing.T) {
 		t.Errorf("blob page does not show the file at the branch")
 	}
 	get(repo.HTMLURL+"/issues/99", 404)
+}
+
+// The sidebar of a PR, like an issue's, adds and removes labels as the repo
+// owner, then goes back to the page.
+func TestUILabelsPR(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.emu.Commit(repoName, "alice", ghemu.CommitOptions{Branch: "fix", Files: map[string]string{"docs/fix.md": "fixed\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := w.alice.OpenPR(repoName, ghemu.PROptions{Title: "Fix it", Head: "fix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pull struct {
+		HTMLURL string `json:"html_url"`
+	}
+	w.mustJSON(w.call("GET", "/repos/"+repoName+"/pulls/"+itoa(int64(pr)), w.token, nil), 200, &pull)
+	post := func(field, value string) {
+		t.Helper()
+		noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		res, err := noFollow.PostForm(pull.HTMLURL+"/labels", url.Values{field: {value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/"+repoName+"/pull/"+itoa(int64(pr)) {
+			t.Fatalf("POST %s=%s: %d to %q, want 303 to the PR page", field, value, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	labels := func() []string {
+		t.Helper()
+		var iss struct{ Labels []struct{ Name string } }
+		w.mustJSON(w.call("GET", "/repos/"+repoName+"/issues/"+itoa(int64(pr)), w.token, nil), 200, &iss)
+		var out []string
+		for _, l := range iss.Labels {
+			out = append(out, l.Name)
+		}
+		return out
+	}
+
+	post("add", "needs-review")
+	post("add", "bug")
+	if got := labels(); strings.Join(got, ",") != "needs-review,bug" {
+		t.Fatalf("labels after adding: %v", got)
+	}
+	post("remove", "needs-review")
+	if got := labels(); strings.Join(got, ",") != "bug" {
+		t.Fatalf("labels after removing needs-review: %v", got)
+	}
+	res, err := http.Get(pull.HTMLURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if body := string(b); !strings.Contains(body, "<strong>kiesit</strong>") || !strings.Contains(body, "removed the") || !strings.Contains(body, `name="remove" value="bug"`) {
+		t.Errorf("PR page does not show the owner removing a label and a remove button for bug")
+	}
 }
