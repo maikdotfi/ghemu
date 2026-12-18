@@ -77,10 +77,13 @@ type setup struct {
 		Secrets        map[string]string `yaml:"secrets"`
 	} `yaml:"repos"`
 	Apps []struct {
-		Slug        string            `yaml:"slug"`
-		KeyFile     string            `yaml:"key_file"`
-		Permissions ghemu.Permissions `yaml:"permissions"`
-		Install     []string          `yaml:"install"`
+		Slug          string            `yaml:"slug"`
+		KeyFile       string            `yaml:"key_file"`
+		Permissions   ghemu.Permissions `yaml:"permissions"`
+		Install       []string          `yaml:"install"`
+		WebhookURL    string            `yaml:"webhook_url"`
+		WebhookSecret string            `yaml:"webhook_secret"`
+		Events        []string          `yaml:"events"`
 	} `yaml:"apps"`
 	Tokens []struct {
 		Login string `yaml:"login"`
@@ -206,7 +209,7 @@ func applySetup(emu *ghemu.Emulator, path string) error {
 		fmt.Printf("repo %s: %s\n", r.Name, emu.CloneURL(r.Name))
 	}
 	for _, a := range s.Apps {
-		opts := ghemu.AppOptions{Slug: a.Slug, Permissions: a.Permissions}
+		opts := ghemu.AppOptions{Slug: a.Slug, Permissions: a.Permissions, WebhookURL: a.WebhookURL, WebhookSecret: a.WebhookSecret, Events: a.Events}
 		keyPath := rel(a.KeyFile)
 		if keyPath != "" {
 			if k, err := os.ReadFile(keyPath); err == nil {

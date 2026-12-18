@@ -34,7 +34,8 @@ emu.CreateRepo("kiesit/sopiix", ghemu.RepoOptions{
 	Collaborators:  map[string]string{"alice": "write"},
 	RequiredChecks: []string{"ci"}, // stands in for CI: each PR head gets a queued "ci" check run
 })
-app, _ := emu.CreateApp(ghemu.AppOptions{Slug: "sofa"}) // app.ID, app.PrivateKeyPEM for Sofa
+app, _ := emu.CreateApp(ghemu.AppOptions{Slug: "sofa", // app.ID, app.PrivateKeyPEM for Sofa
+	WebhookURL: sofaURL + "/webhook", WebhookSecret: "s3cret"}) // events are POSTed here
 emu.Install(app.ID, "kiesit")
 
 alice := emu.As("alice")                           // act as a human
@@ -57,9 +58,12 @@ emu = ghemutest.New(t, ghemu.Options{Clock: clock, Seed: 42, Runner: runner,
 clock.Advance(10 * time.Second) // runs queue, jobs start
 emu.WaitJobs()                  // and the steps that finished are applied
 emu.FaultLog()                  // what was injected
+emu.WaitDeliveries()            // webhook deliveries sent so far have been attempted
+emu.Deliveries(app.ID)          // and what the receiver answered
 ```
 
-The Go API covers setup (`CreateRepo`, `CreateApp`, `Install`, `SetCollaborator`, tokens), acting as a
+The Go API covers setup (`CreateRepo`, `CreateApp`, `Install`, `Uninstall`, `SetInstallationRepos`,
+`SetCollaborator`, tokens), acting as a
 human (`As(...)`: issues, labels, comments, PRs, merges, commits), checks and statuses, runs and
 dispatches, and reading state (`Issue`, `Branches`, `ReadFile`, `Events`). All methods are safe for
 concurrent use.
@@ -96,6 +100,9 @@ apps:
   - slug: sofa
     key_file: sofa.pem           # read if it exists, else written
     install: [kiesit]            # an account (all its repos) or owner/repo
+    webhook_url: http://127.0.0.1:8080/webhook   # optional: deliver events here
+    webhook_secret: s3cret
+    events: [issues, pull_request, check_suite]  # optional: default every event ghemu sends
 tokens:
   - login: alice                 # a personal token, for acting as alice through REST or git
     value: ghp_alice
@@ -108,7 +115,9 @@ Everything else goes through the control API, which has no authentication:
 | Control API, under `/_ghemu` | |
 |---|---|
 | `POST /users`, `POST /repos`, `PUT /repos/{o}/{r}/collaborators/{user}` | setup |
-| `POST /apps` → `id`, `private_key`; `POST /apps/{id}/installations` | Apps |
+| `POST /apps` (`webhook_url`, `webhook_secret`, `events`) → `id`, `private_key`; `POST /apps/{id}/installations` | Apps |
+| `DELETE /installations/{id}`, `PUT /installations/{id}/repositories` (`repositories`: none for all) | uninstall, change the repo selection |
+| `GET /apps/{id}/deliveries`, `POST /deliveries/wait` | webhook deliveries, and waiting for those queued |
 | `POST /tokens` (`kind`: `personal`, `workflow`, `installation`); `POST /tokens/{t}/expire` | tokens |
 | `POST /repos/{o}/{r}/commits` | push a commit as someone, without git |
 | `POST /repos/{o}/{r}/check-runs`, `PATCH .../check-runs/{id}`, `POST .../checks/complete`, `POST .../statuses` | checks |
@@ -121,7 +130,9 @@ Everything else goes through the control API, which has no authentication:
 
 REST at `/api/v3`, everything in `docs/github.md` part 1:
 
-- **Apps:** `GET /repos/{o}/{r}/installation` and `POST /app/installations/{id}/access_tokens` (JWT).
+- **Apps:** `GET /repos/{o}/{r}/installation`, `GET /app/installations` and
+  `POST /app/installations/{id}/access_tokens` (JWT); `GET /installation/repositories` (installation
+  token, paged, with `total_count`). Webhook config and deliveries: see App webhooks below.
   JWTs are checked: RS256 by the App's key, `iss`, `iat` in the past, `exp` in the future and at most 10
   minutes after `iat`. Installation tokens last an hour (`Options.TokenTTL`).
 - **Issues:** list (issues and PRs, newest first: `state`, `labels`, `sort`, `direction`, `since`,
@@ -160,9 +171,33 @@ new commits under `.github/workflows/` from a token without *Workflows*, with Gi
 **Events** are emitted on every state change, whoever causes it (REST, git, the Go API): `issues`
 (`opened`, `labeled`, `unlabeled`, `edited`, `closed`, `reopened`), `pull_request` (the same, plus
 `synchronize` on a push to its head, and `closed` with `merged: true`), `issue_comment.created`,
-`workflow_dispatch` (with its run's id), `repository_dispatch` and `workflow_run.completed`. Adding a label that is there emits
-nothing. Payloads are in the shape GitHub writes to `GITHUB_EVENT_PATH`. Each event records whether a
+`workflow_dispatch` (with its run's id), `repository_dispatch`, `workflow_run.completed`, `check_run`
+(`created`, `completed`: CI's stand-in checks, checks made through the control API or Go API, and each
+workflow job, whose check run is in its run's suite), `check_suite.completed` (when the suite's last check
+run completes, with `head_branch`, `conclusion` and `pull_requests`) and `status`. Check events start no
+workflows. Adding a label that is there emits nothing. Payloads are in the shape GitHub writes to `GITHUB_EVENT_PATH`. Each event records whether a
 `GITHUB_TOKEN` caused it, for part 2.
+
+## App webhooks
+
+An App with a webhook URL gets every event on the repos it is installed on, for the events it
+subscribes to (`AppOptions.Events`; nil means all), POSTed as GitHub does: `X-GitHub-Event`,
+`X-GitHub-Delivery` (a GUID), `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type: integration`
+and `-Target-ID`, `X-Hub-Signature-256` (HMAC-SHA256 of the body with the secret), and
+`User-Agent: GitHub-Hookshot/...`. The body is the event's payload plus `installation`. Events a
+`GITHUB_TOKEN` caused are delivered too. Deliveries go out one at a time, in order, in the background
+(`WaitDeliveries` waits for them); one fails when the receiver doesn't answer `2xx` within 10 s, and is
+not retried.
+
+The App also gets `installation` (`created`, `deleted`) when it is installed or uninstalled, and
+`installation_repositories` (`added`, `removed`) when its repo selection changes or a repo is created in
+an account it is installed on for all repos. These go only to the App, not to workflows or
+`GET /_ghemu/events`.
+
+With the App's JWT: `GET /app/hook/config`, `GET /app/hook/deliveries` (newest first, paged with
+`per_page` and `cursor`, the next page in `Link`), `GET /app/hook/deliveries/{id}` (with `request` and
+`response`), and `POST /app/hook/deliveries/{id}/attempts`, which redelivers with the same GUID and
+`redelivery: true` and answers `202`.
 
 ## The gh CLI
 
@@ -249,6 +284,9 @@ injected.
 | `expired_token` | `ExpireToken` | a new token stops working 30 s to 10 min after it is minted |
 | `push_race` | `PushRace` | a commit lands on a PR's head just before a merge through the API |
 | `skipped_cron` | `SkipCron` | a cron slot is dropped |
+| `dropped_delivery` | `DropDelivery` | a webhook delivery is sent nowhere and listed as timed out |
+| `duplicate_delivery` | `DuplicateDelivery` | a webhook delivery is sent again, same GUID, 1 to 30 s later |
+| `late_delivery` | `LateDelivery` | a webhook delivery is sent 5 s to `LateDeliveryMax` (2 min) late |
 
 ## Developing
 

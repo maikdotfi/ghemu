@@ -133,6 +133,7 @@ func (e *Emulator) CreateRepo(fullName string, opts RepoOptions) error {
 		}
 		e.mu.Lock()
 		e.syncCron(r)
+		e.repoCreated(r)
 		e.mu.Unlock()
 		return nil
 	}
@@ -149,6 +150,7 @@ func (e *Emulator) CreateRepo(fullName string, opts RepoOptions) error {
 	}
 	e.mu.Lock()
 	e.syncCron(r)
+	e.repoCreated(r)
 	e.mu.Unlock()
 	return nil
 }
@@ -329,13 +331,13 @@ func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]stri
 			old := p.headSHA
 			p.headSHA = after[b]
 			iss.updatedAt = e.clock.Now()
-			e.queueRequiredChecks(r, p.headSHA, b)
 			e.emit(r, "pull_request", "synchronize", act, obj{
 				"number":       iss.number,
 				"before":       old,
 				"after":        p.headSHA,
 				"pull_request": e.pullJSON(r, iss, true),
 			})
+			e.queueRequiredChecks(r, p.headSHA, b)
 		}
 	}
 }

@@ -341,9 +341,9 @@ func TestAcceptance07PushMovesHead(t *testing.T) {
 	if st, _ := w.emu.Checks(repoName, newSHA); st != ghemu.ChecksPending {
 		t.Fatalf("checks on the new head %s, want pending", st)
 	}
-	ev, _ := w.emu.LastEvent()
-	if ev.Name != "pull_request" || ev.Action != "synchronize" || dig(payload(t, ev), "after") != newSHA {
-		t.Fatalf("event %s.%s", ev.Name, ev.Action)
+	// CI's check run on the new head follows the synchronize.
+	if ev := lastEvent(t, w, "pull_request", "synchronize"); dig(payload(t, ev), "after") != newSHA {
+		t.Fatalf("synchronize %s", ev.Payload)
 	}
 	// The old sha no longer merges.
 	w.wantStatus(w.call("PUT", "/repos/"+repoName+"/pulls/"+itoa(int64(n))+"/merge", w.token, map[string]any{"sha": sha}), 409)

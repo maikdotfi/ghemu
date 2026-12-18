@@ -49,19 +49,32 @@ type Faults struct {
 	PushRace float64
 	// SkipCron drops a cron slot.
 	SkipCron float64
+	// DropDelivery drops a webhook delivery to an App: it is sent nowhere
+	// and listed as failed, as when the receiver times out.
+	DropDelivery float64
+	// DuplicateDelivery sends a webhook delivery again 1 to 30 s later,
+	// with the same X-GitHub-Delivery GUID.
+	DuplicateDelivery float64
+	// LateDelivery sends a webhook delivery 5 s to LateDeliveryMax
+	// (default 2 min) late. A LateDeliveryMax under 5 s is the exact delay.
+	LateDelivery    float64
+	LateDeliveryMax time.Duration
 }
 
 var faultKinds = map[string]func(*Faults) *float64{
-	"duplicate_event":   func(f *Faults) *float64 { return &f.DuplicateEvent },
-	"late_event":        func(f *Faults) *float64 { return &f.LateEvent },
-	"delayed_dispatch":  func(f *Faults) *float64 { return &f.DelayDispatch },
-	"cancelled_pending": func(f *Faults) *float64 { return &f.CancelPending },
-	"status_lag":        func(f *Faults) *float64 { return &f.StatusLag },
-	"server_error":      func(f *Faults) *float64 { return &f.ServerError },
-	"rate_limit":        func(f *Faults) *float64 { return &f.RateLimit },
-	"expired_token":     func(f *Faults) *float64 { return &f.ExpireToken },
-	"push_race":         func(f *Faults) *float64 { return &f.PushRace },
-	"skipped_cron":      func(f *Faults) *float64 { return &f.SkipCron },
+	"duplicate_event":    func(f *Faults) *float64 { return &f.DuplicateEvent },
+	"late_event":         func(f *Faults) *float64 { return &f.LateEvent },
+	"delayed_dispatch":   func(f *Faults) *float64 { return &f.DelayDispatch },
+	"cancelled_pending":  func(f *Faults) *float64 { return &f.CancelPending },
+	"status_lag":         func(f *Faults) *float64 { return &f.StatusLag },
+	"server_error":       func(f *Faults) *float64 { return &f.ServerError },
+	"rate_limit":         func(f *Faults) *float64 { return &f.RateLimit },
+	"expired_token":      func(f *Faults) *float64 { return &f.ExpireToken },
+	"push_race":          func(f *Faults) *float64 { return &f.PushRace },
+	"skipped_cron":       func(f *Faults) *float64 { return &f.SkipCron },
+	"dropped_delivery":   func(f *Faults) *float64 { return &f.DropDelivery },
+	"duplicate_delivery": func(f *Faults) *float64 { return &f.DuplicateDelivery },
+	"late_delivery":      func(f *Faults) *float64 { return &f.LateDelivery },
 }
 
 // ParseFaults reads faults written as "kind=probability,...", with the
@@ -90,7 +103,8 @@ func ParseFaults(s string) (Faults, error) {
 type Fault struct {
 	// Kind is duplicate_event, late_event, delayed_dispatch,
 	// cancelled_pending, status_lag, server_error, rate_limit,
-	// expired_token, push_race or skipped_cron.
+	// expired_token, push_race, skipped_cron, dropped_delivery,
+	// duplicate_delivery or late_delivery.
 	Kind   string
 	Repo   string // "owner/name", if the fault is about one
 	RunID  int64  // the run, if the fault is about one

@@ -10,6 +10,7 @@
 package ghemu
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -84,12 +85,18 @@ type Emulator struct {
 	workflows map[string]int64 // "owner/name:path" → workflow id
 
 	sched  *mrand.Rand     // the seeded scheduler: delays and faults
+	guids  *mrand.Rand     // X-GitHub-Delivery GUIDs
 	faults []Fault         // the faults injected so far
 	crons  map[string]bool // "owner/name|path|cron" → scheduled
 	busy   int             // Runner calls in flight
 	idle   *sync.Cond      // signalled when busy drops
 	done   []stepResult    // Runner results not applied yet (ManualClock)
 	closed bool
+
+	hookQueue   []*hookDelivery // webhook deliveries waiting to be sent
+	hookRunning bool            // the delivery worker is running
+	hookCtx     context.Context // cancelled by Close, to stop a delivery
+	hookCancel  context.CancelFunc
 
 	srv *http.Server
 }
@@ -112,6 +119,7 @@ func New(opts Options) (*Emulator, error) {
 		crons:     map[string]bool{},
 	}
 	e.idle = sync.NewCond(&e.mu)
+	e.hookCtx, e.hookCancel = context.WithCancel(context.Background())
 	if e.clock == nil {
 		e.clock = realClock{}
 	}
@@ -137,6 +145,9 @@ func New(opts Options) (*Emulator, error) {
 	// shift the delays and faults that follow.
 	s[31] = 1
 	e.sched = mrand.New(mrand.NewChaCha8(s))
+	// And delivery GUIDs from a third, so a webhook URL shifts neither.
+	s[31] = 2
+	e.guids = mrand.New(mrand.NewChaCha8(s))
 	if err := e.checkGit(); err != nil {
 		return nil, err
 	}
@@ -204,7 +215,8 @@ func (e *Emulator) Close() error {
 			}
 		}
 	}
-	for e.busy > 0 {
+	e.hookCancel()
+	for e.busy > 0 || e.hookRunning {
 		e.idle.Wait()
 	}
 	e.mu.Unlock()

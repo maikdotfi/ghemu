@@ -284,6 +284,12 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "GET /app", jwt, e.getApp)
 	e.handle(mux, "GET /repos/{owner}/{repo}/installation", jwt, e.getRepoInstallation)
 	e.handle(mux, "POST /app/installations/{id}/access_tokens", jwt, e.createAccessToken)
+	e.handle(mux, "GET /app/installations", jwt, e.listInstallations)
+	e.handle(mux, "GET /installation/repositories", tok, e.installationRepos)
+	e.handle(mux, "GET /app/hook/config", jwt, e.hookConfig)
+	e.handle(mux, "GET /app/hook/deliveries", jwt, e.listDeliveries)
+	e.handle(mux, "GET /app/hook/deliveries/{id}", jwt, e.getDelivery)
+	e.handle(mux, "POST /app/hook/deliveries/{id}/attempts", jwt, e.redeliver)
 
 	// Repos
 	e.handle(mux, "GET /repos/{owner}/{repo}", tok, func(c *call) (int, any, *Error) {
@@ -368,8 +374,47 @@ func (e *Emulator) getApp(c *call) (int, any, *Error) {
 	return http.StatusOK, obj{
 		"id": a.id, "slug": a.slug, "node_id": nodeID("A", a.id), "client_id": a.clientID, "name": a.name,
 		"owner": nil, "description": "", "external_url": e.html(), "html_url": e.html() + "/apps/" + a.slug,
-		"created_at": ts(a.createdAt), "updated_at": ts(a.createdAt), "permissions": a.perms, "events": []any{},
+		"created_at": ts(a.createdAt), "updated_at": ts(a.createdAt), "permissions": a.perms, "events": a.eventsJSON(),
 	}, nil
+}
+
+func (e *Emulator) listInstallations(c *call) (int, any, *Error) {
+	var ins []*installation
+	for _, id := range sortedInstallIDs(e.installs) {
+		if in := e.installs[id]; in.app == c.app {
+			ins = append(ins, in)
+		}
+	}
+	lo, hi := c.paginate(len(ins))
+	out := []any{}
+	for _, in := range ins[lo:hi] {
+		out = append(out, e.installationJSON(in))
+	}
+	return http.StatusOK, out, nil
+}
+
+// installationRepos lists the repos an installation token sees.
+func (e *Emulator) installationRepos(c *call) (int, any, *Error) {
+	in := c.tok.install
+	if in == nil {
+		return 0, nil, &Error{Status: http.StatusForbidden, Message: "You must authenticate with an installation access token in order to list repositories for an installation."}
+	}
+	var rs []*repo
+	for _, r := range e.installedRepos(in) {
+		if c.tok.canSee(r) {
+			rs = append(rs, r)
+		}
+	}
+	lo, hi := c.paginate(len(rs))
+	out := []any{}
+	for _, r := range rs[lo:hi] {
+		out = append(out, e.repoJSON(r))
+	}
+	sel := "all"
+	if in.repos != nil || c.tok.repos != nil {
+		sel = "selected"
+	}
+	return http.StatusOK, obj{"total_count": len(rs), "repository_selection": sel, "repositories": out}, nil
 }
 
 func (e *Emulator) getRepoInstallation(c *call) (int, any, *Error) {

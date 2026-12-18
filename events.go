@@ -15,7 +15,8 @@ type Event struct {
 	// Repo is "owner/name".
 	Repo string
 	// Name is GITHUB_EVENT_NAME: issues, pull_request, issue_comment,
-	// workflow_dispatch, repository_dispatch, workflow_run.
+	// workflow_dispatch, repository_dispatch, workflow_run, check_run,
+	// check_suite, status.
 	Name string
 	// Action is the payload's action, such as "labeled". workflow_dispatch
 	// has none.
@@ -72,6 +73,7 @@ func (e *Emulator) emitRun(r *repo, name, action string, act actor, p obj, runID
 	if e.opts.OnEvent != nil {
 		e.opts.OnEvent(ev)
 	}
+	e.deliverEvent(r, ev)
 	e.trigger(r, ev)
 	return ev
 }

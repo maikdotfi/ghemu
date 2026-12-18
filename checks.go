@@ -2,7 +2,9 @@ package ghemu
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,7 +31,9 @@ type checkRun struct {
 	title       string
 	summary     string
 	detailsURL  string
-	runID       int64 // the stand-in CI run of a required check
+	runID       int64  // the stand-in CI run of a required check
+	jobID       int64  // the workflow job this check run is, if any
+	branch      string // the branch CI ran for, if known
 }
 
 type commitStatus struct {
@@ -148,6 +152,8 @@ func (e *Emulator) queueRequiredChecks(r *repo, sha, branch string) {
 		if !have[name] {
 			cr := e.addCheckRun(r, sha, CheckRun{Name: name, Status: "queued"})
 			cr.runID = e.newRun(r, actor{user: r.owner}, ".github/workflows/"+strings.ToLower(name)+".yml", name, "pull_request", branch, sha).id
+			cr.branch = branch
+			e.checkCreated(r, cr, actor{user: r.owner})
 		}
 	}
 }
@@ -156,7 +162,7 @@ func (e *Emulator) addCheckRun(r *repo, sha string, c CheckRun) *checkRun {
 	now := e.clock.Now()
 	cr := &checkRun{id: e.newID(), sha: sha, name: c.Name, status: c.Status, conclusion: c.Conclusion, createdAt: now, startedAt: now, title: c.Title, summary: c.Summary, detailsURL: c.DetailsURL}
 	for _, x := range r.checkRuns {
-		if x.sha == sha {
+		if x.sha == sha && x.jobID == 0 {
 			cr.suiteID = x.suiteID
 			break
 		}
@@ -221,7 +227,9 @@ func (e *Emulator) AddCheckRun(repo, ref string, c CheckRun) (int64, error) {
 	if sha == "" {
 		return 0, fmt.Errorf("ghemu: no commit %q in %s", ref, repo)
 	}
-	return e.addCheckRun(r, sha, c).id, nil
+	cr := e.addCheckRun(r, sha, c)
+	e.checkCreated(r, cr, actor{user: r.owner})
+	return cr.id, nil
 }
 
 func validCheck(status, conclusion string) error {
@@ -259,6 +267,7 @@ func (e *Emulator) UpdateCheckRun(repo string, id int64, status, conclusion stri
 }
 
 func (e *Emulator) updateCheckRun(r *repo, c *checkRun, status, conclusion string) {
+	was := c.status
 	if status != "" {
 		c.status = status
 	}
@@ -268,6 +277,9 @@ func (e *Emulator) updateCheckRun(r *repo, c *checkRun, status, conclusion strin
 	if c.status == "completed" && c.completedAt == nil {
 		now := e.clock.Now()
 		c.completedAt = &now
+	}
+	if was != "completed" && c.status == "completed" {
+		e.checkCompleted(r, c, actor{user: r.owner})
 	}
 	if ru := r.run(c.runID); ru != nil {
 		switch {
@@ -337,7 +349,89 @@ func (e *Emulator) setStatus(r *repo, sha string, s Status, creator *user) *Erro
 		creator = r.owner
 	}
 	now := e.clock.Now()
-	r.statuses = append(r.statuses, &commitStatus{id: e.newID(), sha: sha, context: s.Context, state: s.State, description: s.Description, targetURL: s.TargetURL, createdAt: now, updatedAt: now, creator: creator})
+	st := &commitStatus{id: e.newID(), sha: sha, context: s.Context, state: s.State, description: s.Description, targetURL: s.TargetURL, createdAt: now, updatedAt: now, creator: creator}
+	r.statuses = append(r.statuses, st)
+	e.emit(r, "status", "", actor{user: creator}, e.statusEventJSON(r, st))
+	return nil
+}
+
+// ---- check events ----
+
+// checkCreated emits check_run.created, and completed when the check run
+// starts out completed. e.mu must be held.
+func (e *Emulator) checkCreated(r *repo, c *checkRun, act actor) {
+	e.emit(r, "check_run", "created", act, obj{"check_run": e.checkRunEventJSON(r, c)})
+	if c.status == "completed" {
+		e.checkCompleted(r, c, act)
+	}
+}
+
+// checkCompleted emits check_run.completed, and check_suite.completed when
+// that was the suite's last check run to complete. e.mu must be held.
+func (e *Emulator) checkCompleted(r *repo, c *checkRun, act actor) {
+	e.emit(r, "check_run", "completed", act, obj{"check_run": e.checkRunEventJSON(r, c)})
+	for _, x := range suiteRuns(r, c.suiteID) {
+		if x.status != "completed" {
+			return
+		}
+	}
+	e.emit(r, "check_suite", "completed", act, obj{"check_suite": e.checkSuiteJSON(r, c)})
+}
+
+// suiteRuns returns the newest check run of each name in a suite.
+func suiteRuns(r *repo, suiteID int64) []*checkRun {
+	var out []*checkRun
+	idx := map[string]int{}
+	for _, x := range r.checkRuns {
+		if x.suiteID != suiteID {
+			continue
+		}
+		if i, ok := idx[x.name]; ok {
+			out[i] = x
+			continue
+		}
+		idx[x.name] = len(out)
+		out = append(out, x)
+	}
+	return out
+}
+
+// suiteConclusion is the conclusion of a suite whose check runs all
+// completed: the worst of theirs, with success over neutral and skipped.
+func suiteConclusion(runs []*checkRun) string {
+	order := []string{"action_required", "timed_out", "cancelled", "failure", "stale", "success", "neutral", "skipped"}
+	best := len(order)
+	for _, c := range runs {
+		if i := slices.Index(order, c.conclusion); i >= 0 && i < best {
+			best = i
+		}
+	}
+	if best == len(order) {
+		return "success"
+	}
+	return order[best]
+}
+
+// headBranch is the branch a check suite on sha ran for: what CI recorded,
+// else an open PR's head, else a branch at sha. e.mu must be held.
+func (e *Emulator) headBranch(r *repo, c *checkRun) any {
+	if c.branch != "" {
+		return c.branch
+	}
+	for _, iss := range r.issues {
+		if iss.pr != nil && iss.state == "open" && iss.pr.headSHA == c.sha {
+			return iss.pr.headRef
+		}
+	}
+	refs := e.refs(r.gitDir)
+	if refs[r.defaultBranch] == c.sha {
+		return r.defaultBranch
+	}
+	for _, b := range slices.Sorted(maps.Keys(refs)) {
+		if refs[b] == c.sha {
+			return b
+		}
+	}
 	return nil
 }
 

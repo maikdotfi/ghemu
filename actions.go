@@ -70,6 +70,7 @@ type job struct {
 	ctx                               context.Context
 	cancel                            context.CancelFunc
 	cancelled, failed                 bool
+	check                             *checkRun // the job's check run
 }
 
 type jobStep struct {
@@ -305,9 +306,11 @@ func (r *repo) run(id int64) *run {
 
 // trigger starts the workflows on the default branch that ev starts. Events
 // a GITHUB_TOKEN caused start nothing, except repository_dispatch;
-// workflow_dispatch starts its run in dispatch. e.mu must be held.
+// workflow_dispatch starts its run in dispatch. check_run and check_suite
+// start nothing: they only reach Apps' webhooks. e.mu must be held.
 func (e *Emulator) trigger(r *repo, ev Event) {
-	if e.opts.Runner == nil || ev.Name == "workflow_dispatch" || (ev.ByGitHubToken && ev.Name != "repository_dispatch") {
+	if e.opts.Runner == nil || ev.Name == "workflow_dispatch" || ev.Name == "check_run" || ev.Name == "check_suite" ||
+		(ev.ByGitHubToken && ev.Name != "repository_dispatch") {
 		return
 	}
 	var p map[string]any
@@ -465,12 +468,38 @@ func (e *Emulator) createJobs(r *repo, ru *run) {
 		if jd.ifExpr != "" {
 			if v, err := evalExpr(jd.ifExpr, ctx); err != nil || !truthy(v) {
 				j.status, j.conclusion, j.completedAt = "completed", "skipped", now
+				e.jobCheck(r, ru, j)
 				continue
 			}
 		}
+		e.jobCheck(r, ru, j)
 		e.after(e.fast(e.between(2500*time.Millisecond, 3500*time.Millisecond)), func() { e.startJob(r, ru, j) })
 	}
 	e.maybeFinishRun(r, ru)
+}
+
+// jobCheck makes the check run of a new job, in its run's check suite, and
+// emits check_run.created. e.mu must be held.
+func (e *Emulator) jobCheck(r *repo, ru *run, j *job) {
+	c := &checkRun{
+		id: e.newID(), suiteID: ru.id + 1, sha: ru.headSHA, name: j.name, status: j.status, createdAt: j.createdAt,
+		startedAt: j.startedAt, jobID: j.id, branch: ru.headBranch,
+		detailsURL: fmt.Sprintf("%s/%s/actions/runs/%d/job/%d", e.html(), r.fullName(), ru.id, j.id),
+	}
+	if j.status == "completed" {
+		c.conclusion, c.completedAt = j.conclusion, &j.completedAt
+	}
+	r.checkRuns = append(r.checkRuns, c)
+	j.check = c
+	e.checkCreated(r, c, actor{user: ru.actor})
+}
+
+// jobCheckDone completes a job's check run. e.mu must be held.
+func (e *Emulator) jobCheckDone(r *repo, ru *run, j *job) {
+	if c := j.check; c != nil && c.status != "completed" {
+		c.status, c.conclusion, c.completedAt = "completed", j.conclusion, &j.completedAt
+		e.checkCompleted(r, c, actor{user: ru.actor})
+	}
 }
 
 func (e *Emulator) startJob(r *repo, ru *run, j *job) {
@@ -479,6 +508,7 @@ func (e *Emulator) startJob(r *repo, ru *run, j *job) {
 	}
 	now := e.clock.Now()
 	j.status, j.startedAt = "in_progress", now
+	j.check.status, j.check.startedAt = "in_progress", now
 	if ru.status != "in_progress" {
 		e.setState(ru, "in_progress", "")
 	}
@@ -661,6 +691,7 @@ func (e *Emulator) finishJob(r *repo, ru *run, j *job) {
 	}
 	j.steps = append(j.steps, &jobStep{name: "Complete job", status: "completed", conclusion: "success", startedAt: now, completedAt: now})
 	j.status, j.conclusion, j.completedAt = "completed", concl, now
+	e.jobCheckDone(r, ru, j)
 	j.cancel()
 	j.tok.expires = now // a GITHUB_TOKEN lasts as long as its job
 	e.maybeFinishRun(r, ru)
@@ -729,6 +760,7 @@ func (e *Emulator) cancelRun(r *repo, ru *run) *Error {
 		switch j.status {
 		case "queued":
 			j.status, j.conclusion, j.startedAt, j.completedAt = "completed", "cancelled", now, now
+			e.jobCheckDone(r, ru, j)
 		case "in_progress":
 			j.cancelled = true
 			j.cancel()

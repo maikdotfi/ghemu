@@ -33,7 +33,11 @@ var ignored = []string{
 
 // dataOnly are objects whose keys are data, not shape: only their type is
 // compared.
-var dataOnly = []string{"inputs", "request.inputs", "client_payload", "permissions", "check_runs[].app.permissions"}
+var dataOnly = []string{
+	"inputs", "request.inputs", "client_payload", "permissions", "check_runs[].app.permissions", "[].permissions",
+	"installation.permissions", "check_run.app.permissions", "check_run.check_suite.app.permissions",
+	"check_suite.app.permissions", "repositories[].custom_properties", "request.headers", "response.headers",
+}
 
 func isIgnored(path string) bool {
 	for _, s := range dataOnly {

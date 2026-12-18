@@ -31,7 +31,11 @@ the examples, so they catch fields GitHub added after its examples were written.
   and shapes against them.
 
 GitHub's examples also give `webhooks/workflow_run.completed.json` (octokit/webhooks) and
-`rest/jobs.json` (the `job-paginated` example).
+`rest/jobs.json` (the `job-paginated` example), and, for App webhooks, `webhooks/check_run.*`,
+`check_suite.completed`, `status`, `installation.*` and `installation_repositories.*`, and
+`rest/installations.json`, `installation-repositories.json`, `webhook-config.json`, `hook-deliveries.json`
+and `hook-delivery.json` (the `base-installation-items`, `repository-paginated-2`, `webhook-config`,
+`hook-delivery-items` and `hook-delivery` examples). None of these are recorded yet.
 
 Not recorded: `installation.json` and `installation-token.json`, which need the GitHub App's key; and
 a merge refused while checks are pending (`405`), which needs branch protection or a ruleset, and

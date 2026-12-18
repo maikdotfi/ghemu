@@ -11,6 +11,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,12 @@ type app struct {
 	bot       *user
 	owner     *user
 	createdAt time.Time
+
+	hookURL    string
+	hookSecret string
+	hookID     int64
+	events     []string // nil: every event ghemu sends
+	deliveries []*hookDelivery
 }
 
 type installation struct {
@@ -93,6 +101,14 @@ type AppOptions struct {
 	// PrivateKeyPEM is the App's key (PKCS#1 or PKCS#8). Empty means a new
 	// 2048-bit key.
 	PrivateKeyPEM []byte
+	// WebhookURL, if set, gets the events of the repos the App is installed
+	// on, POSTed as GitHub does, signed with WebhookSecret.
+	WebhookURL    string
+	WebhookSecret string
+	// Events are the events the App subscribes to, such as "issues" and
+	// "check_suite". Nil means every event ghemu sends. installation and
+	// installation_repositories always go to the App.
+	Events []string
 }
 
 // App is a created App: what Sofa is configured with.
@@ -136,13 +152,19 @@ func (e *Emulator) CreateApp(opts AppOptions) (App, error) {
 		}
 	}
 	a := &app{
-		id:        e.newID(),
-		slug:      opts.Slug,
-		name:      opts.Slug,
-		pub:       pub,
-		perms:     opts.Permissions.clone(),
-		bot:       e.ensureUser(opts.Slug+"[bot]", "Bot"),
-		createdAt: e.clock.Now(),
+		id:         e.newID(),
+		slug:       opts.Slug,
+		name:       opts.Slug,
+		pub:        pub,
+		perms:      opts.Permissions.clone(),
+		bot:        e.ensureUser(opts.Slug+"[bot]", "Bot"),
+		createdAt:  e.clock.Now(),
+		hookURL:    opts.WebhookURL,
+		hookSecret: opts.WebhookSecret,
+		events:     slices.Clone(opts.Events),
+	}
+	if a.hookURL != "" {
+		a.hookID = e.newID()
 	}
 	a.clientID = "Iv1." + e.randString(16)
 	e.apps[a.id] = a
@@ -196,7 +218,140 @@ func (e *Emulator) Install(appID int64, account string, repos ...string) (int64,
 		}
 	}
 	e.installs[in.id] = in
+	e.installationEvent(in, "created", e.installedRepos(in))
 	return in.id, nil
+}
+
+// installedRepos returns the repos an installation covers, oldest first.
+// e.mu must be held.
+func (e *Emulator) installedRepos(in *installation) []*repo {
+	var out []*repo
+	for _, r := range e.repos {
+		if in.covers(r) {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
+	return out
+}
+
+func installedRepoJSON(rs []*repo) []any {
+	out := []any{}
+	for _, r := range rs {
+		out = append(out, obj{"id": r.id, "node_id": nodeID("R", r.id), "name": r.name, "full_name": r.fullName(), "private": r.private})
+	}
+	return out
+}
+
+// installationEvent sends installation.created or deleted to the App. Like
+// installation_repositories, it goes only to the App's webhook. e.mu must
+// be held.
+func (e *Emulator) installationEvent(in *installation, action string, repos []*repo) {
+	e.deliverApp(in, "installation", action, obj{"repositories": installedRepoJSON(repos)})
+}
+
+// reposEvent sends installation_repositories.added or removed to the App.
+// e.mu must be held.
+func (e *Emulator) reposEvent(in *installation, action string, repos []*repo) {
+	added, removed := []any{}, []any{}
+	if action == "added" {
+		added = installedRepoJSON(repos)
+	} else {
+		removed = installedRepoJSON(repos)
+	}
+	sel := "all"
+	if in.repos != nil {
+		sel = "selected"
+	}
+	e.deliverApp(in, "installation_repositories", action, obj{"repository_selection": sel, "repositories_added": added, "repositories_removed": removed})
+}
+
+func (e *Emulator) deliverApp(in *installation, event, action string, p obj) {
+	p["action"] = action
+	p["installation"] = e.installationJSON(in)
+	p["requester"] = nil
+	p["sender"] = e.userJSON(in.account)
+	b, err := json.Marshal(p)
+	if err != nil {
+		panic(fmt.Sprintf("ghemu: marshal payload: %v", err))
+	}
+	e.deliver(in, 0, event, action, b)
+}
+
+// Uninstall removes an installation, as uninstalling the App does: its
+// tokens stop working and the App gets installation.deleted.
+func (e *Emulator) Uninstall(installationID int64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	in := e.installs[installationID]
+	if in == nil {
+		return fmt.Errorf("ghemu: no installation %d", installationID)
+	}
+	repos := e.installedRepos(in)
+	delete(e.installs, installationID)
+	now := e.clock.Now()
+	for _, t := range e.tokens {
+		if t.install == in {
+			t.expires = now
+		}
+	}
+	e.installationEvent(in, "deleted", repos)
+	return nil
+}
+
+// SetInstallationRepos changes the repos of an installation: the named
+// repos of its account, or all of them when none are named. The App gets
+// installation_repositories.added and removed for what changed.
+func (e *Emulator) SetInstallationRepos(installationID int64, repos ...string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	in := e.installs[installationID]
+	if in == nil {
+		return fmt.Errorf("ghemu: no installation %d", installationID)
+	}
+	var names []string
+	for _, n := range repos {
+		n = strings.ToLower(n)
+		if e.repoFor(in.account.login, n) == nil {
+			return fmt.Errorf("ghemu: no repo %s/%s", in.account.login, n)
+		}
+		names = append(names, n)
+	}
+	before := e.installedRepos(in)
+	if len(names) == 0 {
+		in.repos = nil
+	} else {
+		in.repos = names
+	}
+	after := e.installedRepos(in)
+	if added := missing(after, before); len(added) > 0 {
+		e.reposEvent(in, "added", added)
+	}
+	if removed := missing(before, after); len(removed) > 0 {
+		e.reposEvent(in, "removed", removed)
+	}
+	return nil
+}
+
+// missing returns the repos of a that are not in b.
+func missing(a, b []*repo) []*repo {
+	var out []*repo
+	for _, r := range a {
+		if !slices.Contains(b, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// repoCreated adds a new repo to the installations of all its owner's
+// repos, as GitHub does, telling their Apps. e.mu must be held.
+func (e *Emulator) repoCreated(r *repo) {
+	for _, id := range sortedInstallIDs(e.installs) {
+		if in := e.installs[id]; in.repos == nil && in.covers(r) {
+			e.reposEvent(in, "added", []*repo{r})
+		}
+	}
 }
 
 // InstallationToken mints an installation token, as POST

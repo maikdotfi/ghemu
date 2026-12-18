@@ -82,14 +82,20 @@ func (e *Emulator) controlRoutes(mux *http.ServeMux) {
 
 	h("POST /_ghemu/apps", func(r *http.Request) (int, any, error) {
 		var b struct {
-			Slug        string      `json:"slug"`
-			Permissions Permissions `json:"permissions"`
-			PrivateKey  string      `json:"private_key"`
+			Slug          string      `json:"slug"`
+			Permissions   Permissions `json:"permissions"`
+			PrivateKey    string      `json:"private_key"`
+			WebhookURL    string      `json:"webhook_url"`
+			WebhookSecret string      `json:"webhook_secret"`
+			Events        []string    `json:"events"`
 		}
 		if err := decodeBody(r, &b); err != nil {
 			return 0, nil, err
 		}
-		a, err := e.CreateApp(AppOptions{Slug: b.Slug, Permissions: b.Permissions, PrivateKeyPEM: []byte(b.PrivateKey)})
+		a, err := e.CreateApp(AppOptions{
+			Slug: b.Slug, Permissions: b.Permissions, PrivateKeyPEM: []byte(b.PrivateKey),
+			WebhookURL: b.WebhookURL, WebhookSecret: b.WebhookSecret, Events: b.Events,
+		})
 		if err != nil {
 			return 0, nil, err
 		}
@@ -113,6 +119,49 @@ func (e *Emulator) controlRoutes(mux *http.ServeMux) {
 			return 0, nil, err
 		}
 		return http.StatusCreated, obj{"id": iid}, nil
+	})
+
+	h("DELETE /_ghemu/installations/{id}", func(r *http.Request) (int, any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		return http.StatusNoContent, nil, e.Uninstall(id)
+	})
+
+	h("PUT /_ghemu/installations/{id}/repositories", func(r *http.Request) (int, any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		var b struct {
+			Repositories []string `json:"repositories"`
+		}
+		if err := decodeBody(r, &b); err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, e.SetInstallationRepos(id, b.Repositories...)
+	})
+
+	h("GET /_ghemu/apps/{id}/deliveries", func(r *http.Request) (int, any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		out := []any{}
+		for _, d := range e.Deliveries(id) {
+			out = append(out, obj{
+				"id": d.ID, "guid": d.GUID, "event": d.Event, "action": d.Action, "installation_id": d.InstallationID,
+				"repo": d.Repo, "redelivery": d.Redelivery, "status_code": d.StatusCode, "status": d.Status,
+				"delivered_at": ts(d.DeliveredAt), "payload": d.Payload,
+			})
+		}
+		return http.StatusOK, out, nil
+	})
+
+	h("POST /_ghemu/deliveries/wait", func(r *http.Request) (int, any, error) {
+		e.WaitDeliveries()
+		return http.StatusNoContent, nil, nil
 	})
 
 	h("POST /_ghemu/tokens", func(r *http.Request) (int, any, error) {

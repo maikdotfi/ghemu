@@ -3,7 +3,9 @@ package ghemu
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -392,9 +394,25 @@ func (e *Emulator) checkRunJSON(r *repo, c *checkRun) obj {
 	if c.summary != "" {
 		summary = c.summary
 	}
+	prs := e.checkPRs(r, c.sha)
+	cu := fmt.Sprintf("%s/check-runs/%d", ra, c.id)
+	return obj{
+		"id": c.id, "head_sha": c.sha, "node_id": nodeID("CR", c.id), "external_id": "",
+		"url": cu, "html_url": fmt.Sprintf("%s/%s/runs/%d", e.html(), r.fullName(), c.id),
+		"details_url": c.detailsURL, "status": c.status, "conclusion": concl,
+		"started_at": ts(c.startedAt), "completed_at": tsp(c.completedAt),
+		"output": obj{"title": title, "summary": summary, "text": nil, "annotations_count": 0, "annotations_url": cu + "/annotations"},
+		"name":   c.name, "check_suite": obj{"id": c.suiteID}, "app": e.actionsAppJSON(), "pull_requests": prs,
+	}
+}
+
+// checkPRs are the open PRs whose head is sha, as check runs and suites
+// list them.
+func (e *Emulator) checkPRs(r *repo, sha string) []any {
+	ra := e.api() + "/repos/" + r.fullName()
 	prs := []any{}
 	for _, iss := range r.issues {
-		if iss.pr != nil && iss.state == "open" && iss.pr.headSHA == c.sha {
+		if iss.pr != nil && iss.state == "open" && iss.pr.headSHA == sha {
 			base := e.branchSHA(r.gitDir, iss.pr.baseRef)
 			mini := obj{"id": r.id, "url": ra, "name": r.name}
 			prs = append(prs, obj{
@@ -404,14 +422,103 @@ func (e *Emulator) checkRunJSON(r *repo, c *checkRun) obj {
 			})
 		}
 	}
-	cu := fmt.Sprintf("%s/check-runs/%d", ra, c.id)
+	return prs
+}
+
+// checkRunEventJSON is a check run as check_run events carry it: with its
+// whole suite.
+func (e *Emulator) checkRunEventJSON(r *repo, c *checkRun) obj {
+	o := e.checkRunJSON(r, c)
+	o["check_suite"] = e.checkSuiteJSON(r, c)
+	return o
+}
+
+// checkSuiteJSON is the suite of check run c, as check_suite events carry
+// it.
+func (e *Emulator) checkSuiteJSON(r *repo, c *checkRun) obj {
+	runs := suiteRuns(r, c.suiteID)
+	status, created, updated := "completed", c.createdAt, c.createdAt
+	for _, x := range runs {
+		if x.status != "completed" && status == "completed" {
+			status = "queued"
+		}
+		if x.status == "in_progress" {
+			status = "in_progress"
+		}
+		if x.createdAt.Before(created) {
+			created = x.createdAt
+		}
+		if x.completedAt != nil && x.completedAt.After(updated) {
+			updated = *x.completedAt
+		}
+	}
+	var concl any
+	if status == "completed" {
+		concl = suiteConclusion(runs)
+	}
+	su := fmt.Sprintf("%s/repos/%s/check-suites/%d", e.api(), r.fullName(), c.suiteID)
 	return obj{
-		"id": c.id, "head_sha": c.sha, "node_id": nodeID("CR", c.id), "external_id": "",
-		"url": cu, "html_url": fmt.Sprintf("%s/%s/runs/%d", e.html(), r.fullName(), c.id),
-		"details_url": c.detailsURL, "status": c.status, "conclusion": concl,
-		"started_at": ts(c.startedAt), "completed_at": tsp(c.completedAt),
-		"output": obj{"title": title, "summary": summary, "text": nil, "annotations_count": 0, "annotations_url": cu + "/annotations"},
-		"name":   c.name, "check_suite": obj{"id": c.suiteID}, "app": e.actionsAppJSON(), "pull_requests": prs,
+		"id": c.suiteID, "node_id": nodeID("CS", c.suiteID), "head_branch": e.headBranch(r, c), "head_sha": c.sha,
+		"status": status, "conclusion": concl, "url": su, "before": nil, "after": c.sha,
+		"pull_requests": e.checkPRs(r, c.sha), "app": e.actionsAppJSON(), "deployment": nil,
+		"created_at": ts(created), "updated_at": ts(updated), "latest_check_runs_count": len(runs),
+		"check_runs_url": su + "/check-runs", "head_commit": e.headCommitJSON(r, c.sha),
+		"rerequestable": true, "runs_rerequestable": true,
+	}
+}
+
+// headCommitJSON is a commit as workflow runs and check suites carry it.
+func (e *Emulator) headCommitJSON(r *repo, sha string) any {
+	ci, err := e.commitInfo(r.gitDir, sha)
+	if err != nil {
+		return nil
+	}
+	return obj{
+		"id": ci.sha, "tree_id": ci.tree, "message": strings.TrimRight(ci.message, "\n"), "timestamp": ts(ci.committer.when),
+		"author":    obj{"name": ci.author.name, "email": ci.author.email},
+		"committer": obj{"name": ci.committer.name, "email": ci.committer.email},
+	}
+}
+
+// statusEventJSON is a status event's payload, without repository and
+// sender.
+func (e *Emulator) statusEventJSON(r *repo, s *commitStatus) obj {
+	ra := e.api() + "/repos/" + r.fullName()
+	var desc, target, commit any
+	if s.description != "" {
+		desc = s.description
+	}
+	if s.targetURL != "" {
+		target = s.targetURL
+	}
+	if ci, err := e.commitInfo(r.gitDir, s.sha); err == nil {
+		person := func(id identity) obj { return obj{"name": id.name, "email": id.email, "date": ts(id.when)} }
+		parents := []any{}
+		for _, p := range ci.parents {
+			parents = append(parents, obj{"sha": p, "url": ra + "/commits/" + p, "html_url": e.html() + "/" + r.fullName() + "/commit/" + p})
+		}
+		commit = obj{
+			"sha": ci.sha, "node_id": nodeID("C", s.id), "url": ra + "/commits/" + ci.sha,
+			"html_url": e.html() + "/" + r.fullName() + "/commit/" + ci.sha, "comments_url": ra + "/commits/" + ci.sha + "/comments",
+			"commit": obj{
+				"author": person(ci.author), "committer": person(ci.committer), "message": strings.TrimRight(ci.message, "\n"),
+				"tree": obj{"sha": ci.tree, "url": ra + "/git/trees/" + ci.tree}, "url": ra + "/git/commits/" + ci.sha,
+				"comment_count": 0, "verification": obj{"verified": false, "reason": "unsigned", "signature": nil, "payload": nil, "verified_at": nil},
+			},
+			"author": e.userJSON(s.creator), "committer": e.userJSON(s.creator), "parents": parents,
+		}
+	}
+	branches := []any{}
+	refs := e.refs(r.gitDir)
+	for _, b := range slices.Sorted(maps.Keys(refs)) {
+		if refs[b] == s.sha {
+			branches = append(branches, obj{"name": b, "commit": obj{"sha": s.sha, "url": ra + "/commits/" + s.sha}, "protected": false})
+		}
+	}
+	return obj{
+		"id": s.id, "sha": s.sha, "name": r.fullName(), "target_url": target, "context": s.context, "description": desc,
+		"state": s.state, "commit": commit, "branches": branches, "created_at": ts(s.createdAt), "updated_at": ts(s.updatedAt),
+		"avatar_url": e.html() + "/avatars/u/" + fmt.Sprint(s.creator.id),
 	}
 }
 
@@ -439,14 +546,7 @@ func (e *Emulator) runJSON(r *repo, ru *run) obj {
 	if ru.conclusion != "" {
 		concl = ru.conclusion
 	}
-	var head any
-	if ci, err := e.commitInfo(r.gitDir, ru.headSHA); err == nil {
-		head = obj{
-			"id": ci.sha, "tree_id": ci.tree, "message": strings.TrimRight(ci.message, "\n"), "timestamp": ts(ci.committer.when),
-			"author":    obj{"name": ci.author.name, "email": ci.author.email},
-			"committer": obj{"name": ci.committer.name, "email": ci.committer.email},
-		}
-	}
+	head := e.headCommitJSON(r, ru.headSHA)
 	mini := e.minimalRepoJSON(r)
 	return obj{
 		"id": ru.id, "name": ru.name, "node_id": nodeID("WFR", ru.id), "head_branch": ru.headBranch, "head_sha": ru.headSHA,
@@ -501,7 +601,7 @@ func (e *Emulator) installationJSON(in *installation) obj {
 		"html_url":          fmt.Sprintf("%s/organizations/%s/settings/installations/%d", e.html(), in.account.login, in.id),
 		"app_id":            in.app.id, "app_slug": in.app.slug, "client_id": in.app.clientID,
 		"target_id": in.account.id, "target_type": in.account.typ,
-		"permissions": in.perms, "events": []any{}, "created_at": ts(in.createdAt), "updated_at": ts(in.createdAt),
+		"permissions": in.perms, "events": in.app.eventsJSON(), "created_at": ts(in.createdAt), "updated_at": ts(in.createdAt),
 		"single_file_name": nil, "has_multiple_single_files": false, "single_file_paths": []any{},
 		"suspended_by": nil, "suspended_at": nil,
 	}

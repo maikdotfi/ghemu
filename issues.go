@@ -478,8 +478,8 @@ func (e *Emulator) openPR(r *repo, act actor, title, body, head, base string, dr
 		pr: &pull{id: e.newID(), headRef: head, headSHA: headSHA, baseRef: base, draft: draft},
 	}
 	r.issues = append(r.issues, iss)
-	e.queueRequiredChecks(r, headSHA, head)
 	e.issueEvent(r, iss, "opened", act, nil)
+	e.queueRequiredChecks(r, headSHA, head)
 	return iss, nil
 }
 
