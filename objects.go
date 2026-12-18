@@ -68,6 +68,14 @@ func (e *Emulator) userJSON(u *user) any {
 	return o
 }
 
+func (e *Emulator) usersJSON(us []*user) []any {
+	out := []any{}
+	for _, u := range us {
+		out = append(out, e.userJSON(u))
+	}
+	return out
+}
+
 func (e *Emulator) orgJSON(u *user) obj {
 	api := e.api()
 	oa := api + "/orgs/" + u.login
@@ -307,7 +315,7 @@ func (e *Emulator) pullJSON(r *repo, iss *issue, full bool) obj {
 		"milestone": nil, "active_lock_reason": nil,
 		"created_at": ts(iss.createdAt), "updated_at": ts(iss.updatedAt), "closed_at": tsp(iss.closedAt),
 		"merged_at": tsp(p.mergedAt), "merge_commit_sha": mergeSHA,
-		"assignee": nil, "assignees": []any{}, "requested_reviewers": []any{}, "requested_teams": []any{},
+		"assignee": nil, "assignees": []any{}, "requested_reviewers": e.usersJSON(p.requested), "requested_teams": []any{},
 		"head": e.branchJSON(r, p.headRef, p.headSHA), "base": e.branchJSON(r, p.baseRef, baseSHA),
 		"_links": obj{
 			"self": obj{"href": pa}, "html": obj{"href": ph}, "issue": obj{"href": ia},

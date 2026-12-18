@@ -141,9 +141,9 @@ func (e *Emulator) mergeChecks(r *repo, sha string) (CheckState, string) {
 
 // queueRequiredChecks stands in for CI starting on a new head commit of
 // branch: each required check gets a queued check run and a queued workflow
-// run named after it, which completes with the check run and so emits
-// workflow_run.completed.
-func (e *Emulator) queueRequiredChecks(r *repo, sha, branch string) {
+// run named after it, for event, which completes with the check run and so
+// emits workflow_run.completed.
+func (e *Emulator) queueRequiredChecks(r *repo, sha, branch, event string) {
 	have := map[string]bool{}
 	for _, c := range latestCheckRuns(r, sha) {
 		have[c.name] = true
@@ -151,7 +151,7 @@ func (e *Emulator) queueRequiredChecks(r *repo, sha, branch string) {
 	for _, name := range r.requiredChecks {
 		if !have[name] {
 			cr := e.addCheckRun(r, sha, CheckRun{Name: name, Status: "queued"})
-			cr.runID = e.newRun(r, actor{user: r.owner}, ".github/workflows/"+strings.ToLower(name)+".yml", name, "pull_request", branch, sha).id
+			cr.runID = e.newRun(r, actor{user: r.owner}, ".github/workflows/"+strings.ToLower(name)+".yml", name, event, branch, sha).id
 			cr.branch = branch
 			e.checkCreated(r, cr, actor{user: r.owner})
 		}
@@ -352,6 +352,7 @@ func (e *Emulator) setStatus(r *repo, sha string, s Status, creator *user) *Erro
 	st := &commitStatus{id: e.newID(), sha: sha, context: s.Context, state: s.State, description: s.Description, targetURL: s.TargetURL, createdAt: now, updatedAt: now, creator: creator}
 	r.statuses = append(r.statuses, st)
 	e.emit(r, "status", "", actor{user: creator}, e.statusEventJSON(r, st))
+	e.kickQueue(r)
 	return nil
 }
 
@@ -372,10 +373,12 @@ func (e *Emulator) checkCompleted(r *repo, c *checkRun, act actor) {
 	e.emit(r, "check_run", "completed", act, obj{"check_run": e.checkRunEventJSON(r, c)})
 	for _, x := range suiteRuns(r, c.suiteID) {
 		if x.status != "completed" {
+			e.kickQueue(r)
 			return
 		}
 	}
 	e.emit(r, "check_suite", "completed", act, obj{"check_suite": e.checkSuiteJSON(r, c)})
+	e.kickQueue(r)
 }
 
 // suiteRuns returns the newest check run of each name in a suite.

@@ -219,7 +219,7 @@ func (w *workflowDef) parseTrigger(ev string, cfg *yaml.Node) error {
 }
 
 // GitHub's default activity types, for events whose default is not "all".
-var defaultTypes = map[string][]string{"pull_request": {"opened", "synchronize", "reopened"}}
+var defaultTypes = map[string][]string{"pull_request": {"opened", "synchronize", "reopened"}, "merge_group": {"checks_requested"}}
 
 // matches reports whether the event, with payload p, starts the workflow.
 func (w *workflowDef) matches(ev Event, p map[string]any) bool {
@@ -243,6 +243,10 @@ func (w *workflowDef) matches(ev Event, p map[string]any) bool {
 		branch = exprString(pick(p, "workflow_run", "head_branch"))
 	case "pull_request":
 		branch = exprString(pick(p, "pull_request", "base", "ref"))
+	case "push":
+		branch = strings.TrimPrefix(exprString(p["ref"]), "refs/heads/")
+	case "merge_group":
+		branch = strings.TrimPrefix(exprString(pick(p, "merge_group", "base_ref")), "refs/heads/")
 	}
 	if len(t.branches) > 0 && !anyGlob(t.branches, branch) {
 		return false

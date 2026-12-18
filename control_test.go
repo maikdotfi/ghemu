@@ -78,7 +78,13 @@ func TestControlAPI(t *testing.T) {
 	}
 
 	// The PR's opened event, fetched as GITHUB_EVENT_PATH would hold it.
-	res, err = http.Get(emu.URL() + "/_ghemu/events/1/payload")
+	var seq int64
+	for _, ev := range emu.Events(0) {
+		if ev.Name == "pull_request" && ev.Action == "opened" {
+			seq = ev.Seq
+		}
+	}
+	res, err = http.Get(emu.URL() + "/_ghemu/events/" + itoa(seq) + "/payload")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,8 @@ type repo struct {
 	wfSHA          string          // the commit wfDefs were read from
 	wfDefs         []*workflowDef  // its workflows
 	disabled       map[string]bool // workflow paths disabled with gh workflow disable
+	queue          []*issue        // the merge queue, oldest first
+	advancing      bool            // the merge queue is being worked on
 }
 
 func (r *repo) fullName() string { return r.owner.login + "/" + r.name }
@@ -287,10 +289,10 @@ func (e *Emulator) Commit(repo, login string, opts CommitOptions) (string, error
 	return sha, nil
 }
 
-// refsChanged updates state after branches moved: open PRs follow their
-// head branch, get synchronize events and fresh required checks, and are
-// closed when their head or base branch is deleted, as on GitHub. e.mu must
-// be held.
+// refsChanged updates state after branches moved: each branch gets push,
+// create and delete events, open PRs follow their head branch, get
+// synchronize events and fresh required checks, and are closed when their
+// head or base branch is deleted, as on GitHub. e.mu must be held.
 func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]string) {
 	var changed []string
 	for b, sha := range after {
@@ -298,12 +300,22 @@ func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]stri
 			changed = append(changed, b)
 		}
 	}
-	deleted := false
-	for b := range before {
-		if _, ok := after[b]; ok {
-			continue
+	var deleted, others []string
+	for b, sha := range before {
+		others = append(others, sha)
+		if _, ok := after[b]; !ok {
+			deleted = append(deleted, b)
 		}
-		deleted = true
+	}
+	if len(changed)+len(deleted) == 0 {
+		return
+	}
+	sort.Strings(changed)
+	sort.Strings(deleted)
+	r.pushedAt = e.clock.Now()
+	defer e.kickQueue(r)
+	for _, b := range deleted {
+		e.branchEvents(r, act, b, before[b], "", nil)
 		closed := "closed"
 		for _, iss := range r.issues {
 			if p := iss.pr; p != nil && iss.state == "open" && (p.headRef == b || p.baseRef == b) {
@@ -312,15 +324,13 @@ func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]stri
 		}
 	}
 	if len(changed) == 0 {
-		if deleted {
-			r.pushedAt = e.clock.Now()
-		}
 		return
 	}
-	sort.Strings(changed)
-	r.pushedAt = e.clock.Now()
 	if after[r.defaultBranch] != before[r.defaultBranch] {
 		e.syncCron(r)
+	}
+	for _, b := range changed {
+		e.branchEvents(r, act, b, before[b], after[b], others)
 	}
 	for _, b := range changed {
 		for _, iss := range r.issues {
@@ -337,7 +347,7 @@ func (e *Emulator) refsChanged(r *repo, act actor, before, after map[string]stri
 				"after":        p.headSHA,
 				"pull_request": e.pullJSON(r, iss, true),
 			})
-			e.queueRequiredChecks(r, p.headSHA, b)
+			e.queueRequiredChecks(r, p.headSHA, b, "pull_request")
 		}
 	}
 }

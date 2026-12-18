@@ -14,9 +14,8 @@ type Event struct {
 	Seq int64
 	// Repo is "owner/name".
 	Repo string
-	// Name is GITHUB_EVENT_NAME: issues, pull_request, issue_comment,
-	// workflow_dispatch, repository_dispatch, workflow_run, check_run,
-	// check_suite, status.
+	// Name is GITHUB_EVENT_NAME, such as push, issues or pull_request; see
+	// the README for the list.
 	Name string
 	// Action is the payload's action, such as "labeled". workflow_dispatch
 	// has none.
@@ -50,7 +49,9 @@ func (e *Emulator) payload(r *repo, action string, act actor, p obj) []byte {
 	if action != "" {
 		p["action"] = action
 	}
-	p["repository"] = e.repoJSON(r)
+	if _, ok := p["repository"]; !ok {
+		p["repository"] = e.repoJSON(r)
+	}
 	p["sender"] = e.userJSON(act.user)
 	if r.owner.typ == "Organization" {
 		p["organization"] = e.orgJSON(r.owner)

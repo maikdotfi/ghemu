@@ -318,14 +318,26 @@ func (e *Emulator) trigger(r *repo, ev Event) {
 		return
 	}
 	sha := e.branchSHA(r.gitDir, r.defaultBranch)
+	// Workflows come from the default branch, except for a push and a merge
+	// group, which run the workflows of the commit they are about.
+	wfSHA, branch, head := sha, r.defaultBranch, sha
+	switch ev.Name {
+	case "pull_request":
+		branch, head = exprString(pick(p, "pull_request", "head", "ref")), exprString(pick(p, "pull_request", "head", "sha"))
+	case "push":
+		if p["deleted"] == true {
+			return
+		}
+		head = exprString(p["after"])
+		branch, wfSHA = strings.TrimPrefix(exprString(p["ref"]), "refs/heads/"), head
+	case "merge_group":
+		head = exprString(pick(p, "merge_group", "head_sha"))
+		branch, wfSHA = strings.TrimPrefix(exprString(pick(p, "merge_group", "head_ref")), "refs/heads/"), head
+	}
 	f := e.opts.Faults
-	for _, def := range e.workflowsAt(r, sha) {
+	for _, def := range e.workflowsAt(r, wfSHA) {
 		if r.disabled[def.path] || !def.matches(ev, p) {
 			continue
-		}
-		branch, head := r.defaultBranch, sha
-		if ev.Name == "pull_request" {
-			branch, head = exprString(pick(p, "pull_request", "head", "ref")), exprString(pick(p, "pull_request", "head", "sha"))
 		}
 		u := e.users[strings.ToLower(ev.Actor)]
 		start := func() {
@@ -492,6 +504,21 @@ func (e *Emulator) jobCheck(r *repo, ru *run, j *job) {
 	r.checkRuns = append(r.checkRuns, c)
 	j.check = c
 	e.checkCreated(r, c, actor{user: ru.actor})
+	e.jobEvent(r, ru, j, "queued")
+	if j.status == "completed" {
+		e.jobEvent(r, ru, j, "completed")
+	}
+}
+
+// jobEvent emits workflow_job with action queued, in_progress or completed.
+// e.mu must be held.
+func (e *Emulator) jobEvent(r *repo, ru *run, j *job, action string) {
+	wj := e.jobJSON(r, ru, j)
+	if action == "queued" {
+		// A skipped job is queued first, as on GitHub.
+		wj["status"], wj["conclusion"], wj["completed_at"] = "queued", nil, nil
+	}
+	e.emitRun(r, "workflow_job", action, actor{user: ru.actor}, obj{"workflow_job": wj, "deployment": nil}, ru.id)
 }
 
 // jobCheckDone completes a job's check run. e.mu must be held.
@@ -499,6 +526,7 @@ func (e *Emulator) jobCheckDone(r *repo, ru *run, j *job) {
 	if c := j.check; c != nil && c.status != "completed" {
 		c.status, c.conclusion, c.completedAt = "completed", j.conclusion, &j.completedAt
 		e.checkCompleted(r, c, actor{user: ru.actor})
+		e.jobEvent(r, ru, j, "completed")
 	}
 }
 
@@ -512,6 +540,7 @@ func (e *Emulator) startJob(r *repo, ru *run, j *job) {
 	if ru.status != "in_progress" {
 		e.setState(ru, "in_progress", "")
 	}
+	e.jobEvent(r, ru, j, "in_progress")
 	j.tok = e.mintWorkflowToken(r, ru.id, ru.def.perms)
 	j.dir = filepath.Join(e.dataDir, "jobs", fmt.Sprintf("%d-%d", ru.id, j.id))
 	ws, tmp := filepath.Join(j.dir, "workspace"), filepath.Join(j.dir, "temp")
@@ -726,6 +755,7 @@ func (e *Emulator) finishRun(r *repo, ru *run, concl string) {
 	e.setState(ru, "completed", concl)
 	e.emitRun(r, "workflow_run", "completed", actor{user: ru.actor}, obj{"workflow_run": e.runJSON(r, ru), "workflow": e.workflowJSON(r, ru)}, ru.id)
 	e.promote(r, ru.group)
+	e.kickQueue(r)
 }
 
 // promote queues the pending run of group once nothing else in it is active.

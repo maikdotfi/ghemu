@@ -356,7 +356,11 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "GET /repos/{owner}/{repo}/pulls", tok, e.listPulls)
 	e.handle(mux, "POST /repos/{owner}/{repo}/pulls", tok, e.createPull)
 	e.handle(mux, "GET /repos/{owner}/{repo}/pulls/{number}", tok, e.getPull)
+	e.handle(mux, "PATCH /repos/{owner}/{repo}/pulls/{number}", tok, e.patchPull)
 	e.handle(mux, "GET /repos/{owner}/{repo}/pulls/{number}/files", tok, e.pullFiles)
+	e.handle(mux, "GET /repos/{owner}/{repo}/pulls/{number}/requested_reviewers", tok, e.listReviewRequests)
+	e.handle(mux, "POST /repos/{owner}/{repo}/pulls/{number}/requested_reviewers", tok, e.postReviewRequests)
+	e.handle(mux, "DELETE /repos/{owner}/{repo}/pulls/{number}/requested_reviewers", tok, e.deleteReviewRequests)
 	e.handle(mux, "PUT /repos/{owner}/{repo}/pulls/{number}/merge", routeOpts{auth: authToken, gitLock: true}, e.mergePull)
 
 	// Checks
@@ -1261,6 +1265,97 @@ func (e *Emulator) getPull(c *call) (int, any, *Error) {
 		return http.StatusOK, rawBody{ctype, out}, nil
 	}
 	return http.StatusOK, e.pullJSON(c.repo, iss, true), nil
+}
+
+// patchPull edits a PR's title, body, state or base, as PATCH /pulls/{n}
+// does.
+func (e *Emulator) patchPull(c *call) (int, any, *Error) {
+	if err := c.need("pull_requests", "write"); err != nil {
+		return 0, nil, err
+	}
+	iss, err := c.pull()
+	if err != nil {
+		return 0, nil, err
+	}
+	var body struct {
+		Title *string `json:"title"`
+		Body  *string `json:"body"`
+		State *string `json:"state"`
+		Base  string  `json:"base"`
+	}
+	if err := c.decode(&body); err != nil {
+		return 0, nil, err
+	}
+	act := c.actor()
+	if err := e.setBase(c.repo, iss, act, body.Base); err != nil {
+		return 0, nil, err
+	}
+	if err := e.editIssue(c.repo, iss, act, issueEdit{title: body.Title, body: body.Body, state: body.State}); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, e.pullJSON(c.repo, iss, true), nil
+}
+
+func (e *Emulator) listReviewRequests(c *call) (int, any, *Error) {
+	if err := c.need("pull_requests", "read"); err != nil {
+		return 0, nil, err
+	}
+	iss, err := c.pull()
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, obj{"users": e.usersJSON(iss.pr.requested), "teams": []any{}}, nil
+}
+
+// reviewers reads the reviewers of a requested_reviewers call. Each must be
+// able to see the repo.
+func (e *Emulator) reviewers(c *call) (*issue, []*user, *Error) {
+	if err := c.need("pull_requests", "write"); err != nil {
+		return nil, nil, err
+	}
+	iss, err := c.pull()
+	if err != nil {
+		return nil, nil, err
+	}
+	var body struct {
+		Reviewers []string `json:"reviewers"`
+	}
+	if err := c.decode(&body); err != nil {
+		return nil, nil, err
+	}
+	var us []*user
+	for _, login := range body.Reviewers {
+		u := e.users[strings.ToLower(login)]
+		if u == nil || (c.repo.collaborators[strings.ToLower(login)] == "" && !strings.EqualFold(login, c.repo.owner.login)) {
+			return nil, nil, &Error{Status: http.StatusUnprocessableEntity, Message: fmt.Sprintf("Reviews may only be requested from collaborators. One or more of the users or teams you specified is not a collaborator of the %s repository.", c.repo.fullName())}
+		}
+		us = append(us, u)
+	}
+	return iss, us, nil
+}
+
+func (e *Emulator) postReviewRequests(c *call) (int, any, *Error) {
+	iss, us, err := e.reviewers(c)
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, u := range us {
+		if err := e.requestReview(c.repo, iss, c.actor(), u); err != nil {
+			return 0, nil, err
+		}
+	}
+	return http.StatusCreated, e.pullJSON(c.repo, iss, false), nil
+}
+
+func (e *Emulator) deleteReviewRequests(c *call) (int, any, *Error) {
+	iss, us, err := e.reviewers(c)
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, u := range us {
+		e.unrequestReview(c.repo, iss, c.actor(), u)
+	}
+	return http.StatusOK, e.pullJSON(c.repo, iss, false), nil
 }
 
 func (e *Emulator) pullFiles(c *call) (int, any, *Error) {

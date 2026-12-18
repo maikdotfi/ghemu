@@ -64,7 +64,8 @@ type pull struct {
 	mergedBy    *user
 	baseAtMerge string // the base branch's head before the merge
 	reviews     []*review
-	requested   []*user // requested reviewers who have not reviewed since
+	requested   []*user     // requested reviewers who have not reviewed since
+	queue       *queueEntry // set while the PR is in the merge queue
 }
 
 func validationFailed(errs ...map[string]any) *Error {
@@ -197,6 +198,7 @@ func (e *Emulator) editIssue(r *repo, iss *issue, act actor, ed issueEdit) *Erro
 		}
 		e.touch(iss)
 		e.issueEvent(r, iss, "closed", act, nil)
+		e.kickQueue(r)
 	case "open":
 		if iss.pr != nil && iss.pr.merged {
 			return validationFailed(map[string]any{"resource": "PullRequest", "code": "custom", "message": "state cannot be changed. The pull request has been merged."})
@@ -479,7 +481,7 @@ func (e *Emulator) openPR(r *repo, act actor, title, body, head, base string, dr
 	}
 	r.issues = append(r.issues, iss)
 	e.issueEvent(r, iss, "opened", act, nil)
-	e.queueRequiredChecks(r, headSHA, head)
+	e.queueRequiredChecks(r, headSHA, head, "pull_request")
 	return iss, nil
 }
 
@@ -603,9 +605,19 @@ func (e *Emulator) mergePR(r *repo, iss *issue, act actor, sha, method, title, m
 		}
 		newSHA = cur
 	}
+	if err := e.landPR(r, iss, act, base, newSHA); err != nil {
+		return "", err
+	}
+	return newSHA, nil
+}
+
+// landPR moves the PR's base branch from base to newSHA and marks the PR
+// merged, emitting what a merge emits. r.gitMu and e.mu must both be held.
+func (e *Emulator) landPR(r *repo, iss *issue, act actor, base, newSHA string) *Error {
+	p := iss.pr
 	before := e.refs(r.gitDir)
 	if err := e.updateRef(r.gitDir, p.baseRef, newSHA, base); err != nil {
-		return "", &Error{Status: http.StatusConflict, Message: "Base branch was modified. Review and try the merge again."}
+		return &Error{Status: http.StatusConflict, Message: "Base branch was modified. Review and try the merge again."}
 	}
 	now := e.clock.Now()
 	p.merged, p.mergedAt, p.mergeSHA, p.mergedBy, p.baseAtMerge = true, &now, newSHA, act.user, base
@@ -622,7 +634,7 @@ func (e *Emulator) mergePR(r *repo, iss *issue, act actor, sha, method, title, m
 			}
 		}
 	}
-	return newSHA, nil
+	return nil
 }
 
 // closingRef matches the keywords by which a PR merged into the default
@@ -761,6 +773,76 @@ func (h *Human) Merge(name string, n int, method string) (string, error) {
 		return asError(err)
 	})
 	return sha, err
+}
+
+// RequestReview asks each login to review a PR (pull_request.review_requested).
+func (h *Human) RequestReview(name string, n int, logins ...string) error {
+	return h.withPR(name, n, func(r *repo, iss *issue, act actor) error {
+		for _, l := range logins {
+			if err := h.e.requestReview(r, iss, act, h.e.ensureUser(l, "User")); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RemoveReviewRequest withdraws a review request (pull_request.review_request_removed).
+func (h *Human) RemoveReviewRequest(name string, n int, login string) error {
+	return h.withPR(name, n, func(r *repo, iss *issue, act actor) error {
+		h.e.unrequestReview(r, iss, act, h.e.ensureUser(login, "User"))
+		return nil
+	})
+}
+
+// SetDraft converts a PR to a draft (pull_request.converted_to_draft) or
+// marks it ready for review (pull_request.ready_for_review).
+func (h *Human) SetDraft(name string, n int, draft bool) error {
+	return h.withPR(name, n, func(r *repo, iss *issue, act actor) error {
+		return asError(h.e.setDraft(r, iss, act, draft))
+	})
+}
+
+// PREdit changes a PR; nil or "" leaves a field as it is.
+type PREdit struct {
+	Title, Body *string
+	Base        string
+}
+
+// EditPR changes a PR's title, body or base, emitting pull_request.edited
+// with what changed.
+func (h *Human) EditPR(name string, n int, ed PREdit) error {
+	return h.withPR(name, n, func(r *repo, iss *issue, act actor) error {
+		if err := h.e.setBase(r, iss, act, ed.Base); err != nil {
+			return err
+		}
+		return asError(h.e.editIssue(r, iss, act, issueEdit{title: ed.Title, body: ed.Body}))
+	})
+}
+
+// Review submits a review of a PR's head: event is APPROVE,
+// REQUEST_CHANGES or COMMENT (pull_request_review.submitted). It returns
+// the review's id.
+func (h *Human) Review(name string, n int, event, body string) (int64, error) {
+	var id int64
+	err := h.withPR(name, n, func(r *repo, iss *issue, act actor) error {
+		rv, err := h.e.submitReview(r, iss, act, event, body)
+		if err != nil {
+			return err
+		}
+		id = rv.id
+		return nil
+	})
+	return id, err
+}
+
+func (h *Human) withPR(name string, n int, fn func(r *repo, iss *issue, act actor) error) error {
+	return h.withIssue(name, n, func(r *repo, iss *issue, act actor) error {
+		if iss.pr == nil {
+			return fmt.Errorf("ghemu: %s #%d is not a PR", name, n)
+		}
+		return fn(r, iss, act)
+	})
 }
 
 // Commit commits files to a branch as this human; see Emulator.Commit.

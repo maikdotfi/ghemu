@@ -33,8 +33,9 @@ const hookTimeout = 10 * time.Second
 // subscribes to. installation, installation_repositories and
 // github_app_authorization go to every App.
 var webhookEvents = []string{
-	"check_run", "check_suite", "issue_comment", "issues", "pull_request",
-	"repository_dispatch", "status", "workflow_dispatch", "workflow_run",
+	"check_run", "check_suite", "create", "delete", "issue_comment", "issues", "merge_group",
+	"pull_request", "pull_request_review", "push", "repository_dispatch", "status",
+	"workflow_dispatch", "workflow_job", "workflow_run",
 }
 
 func (a *app) subscribes(event string) bool {

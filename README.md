@@ -184,7 +184,8 @@ REST at `/api/v3`, everything in `docs/github.md` part 1:
 - **PRs:** find by head (`state`, `sort`, `direction`, `base`), files, merge (`merge`, `squash`,
   `rebase`; `405` while checks are pending or failing or on a conflict, `409` when `sha` is not the head;
   a merge into the default branch closes the issues the body names with `close`, `fixes`, `resolved`
-  and the like, followed by `#N`), create (`422` for a duplicate head or no commits).
+  and the like, followed by `#N`), create (`422` for a duplicate head or no commits), `PATCH` (title,
+  body, state, base), and `requested_reviewers` (list, request, remove; `422` for a non-collaborator).
 - **Checks:** check runs (latest per name) and the combined status, of a sha or a branch.
 - **Actions:** `workflow_dispatch` (checked against the workflow file at `ref`: `404` missing, `422`
   without the trigger or with wrong inputs; `200` with the run's id for `return_run_details`),
@@ -210,20 +211,38 @@ large pushes). Basic auth with any user and a token as the password, or a bearer
 protocol v2 work. Non-fast-forward pushes are refused even when forced, and a pre-receive hook refuses
 new commits under `.github/workflows/` from a token without *Workflows*, with GitHub's message.
 
-**Events** are emitted on every state change, whoever causes it (REST, git, the Go API): `issues`
-(`opened`, `labeled`, `unlabeled`, `edited`, `closed`, `reopened`), `pull_request` (the same, plus
-`synchronize` on a push to its head, and `closed` with `merged: true`), `issue_comment.created`,
-`workflow_dispatch` (with its run's id), `repository_dispatch`, `workflow_run.completed`, `check_run`
+**Events** are emitted on every state change, whoever causes it (REST, GraphQL, git, the Go API):
+`push` on every branch update (a git push, a merge, a REST ref update, a commit through the Go or control
+API, the merge queue), with `before`, `after`, `created`, `deleted`, `forced`, the `compare` URL, up to
+20 `commits` with their added, removed and modified files, and `head_commit`; `create` and `delete` for
+branches; `issues` (`opened`, `labeled`, `unlabeled`, `edited`, `closed`, `reopened`), `pull_request`
+(the same, plus `synchronize` on a push to its head, `closed` with `merged: true`, `review_requested`,
+`review_request_removed`, `ready_for_review`, `converted_to_draft`, `edited` with `changes` to the title,
+body or base, and `enqueued` and `dequeued` with a `reason`), `pull_request_review.submitted`,
+`issue_comment.created`, `workflow_dispatch` (with its run's id), `repository_dispatch`,
+`workflow_run.completed`, `workflow_job` (`queued`, `in_progress`, `completed`, for each Actions job),
+`merge_group` (`checks_requested`, `destroyed` with reason `merged`, `dequeued` or `invalidated`), `check_run`
 (`created`, `completed`: CI's stand-in checks, checks made through the control API or Go API, and each
 workflow job, whose check run is in its run's suite), `check_suite.completed` (when the suite's last check
 run completes, with `head_branch`, `conclusion` and `pull_requests`) and `status`. Check events start no
 workflows. Adding a label that is there emits nothing. Payloads are in the shape GitHub writes to `GITHUB_EVENT_PATH`. Each event records whether a
 `GITHUB_TOKEN` caused it, for part 2.
 
+**The merge queue** is simplified: any open, non-draft PR on any repo can be enqueued, with GraphQL's
+`enqueuePullRequest` and `dequeuePullRequest` or `Human.Enqueue` and `Dequeue` (`MergeQueue` lists it;
+`isInMergeQueue` and `mergeQueueEntry` read it). Each queued PR gets a merge group: a merge commit of its
+head onto the group ahead of it, or its base branch, on `gh-readonly-queue/<base>/pr-<n>-<head sha>`,
+and `merge_group.checks_requested`, which starts `on: merge_group` workflows and the required checks'
+stand-in runs on it. When every check and run on the front group is done, a passing group fast-forwards
+the base branch to it and merges its PR (`dequeued` with reason `MERGE`); a failing one leaves the queue
+(`CI_FAILURE`) and the groups behind it are rebuilt (`invalidated`). A PR that no longer merges leaves
+with `MERGE_CONFLICT`. `github-merge-queue[bot]` makes the groups and merges.
+
 ## App webhooks
 
 An App with a webhook URL gets every event on the repos it is installed on, for the events it
-subscribes to (`AppOptions.Events`; nil means all), POSTed as GitHub does: `X-GitHub-Event`,
+subscribes to (`AppOptions.Events`; nil means every event ghemu sends, `pull_request_review`, `push`,
+`workflow_job` and `merge_group` included), POSTed as GitHub does: `X-GitHub-Event`,
 `X-GitHub-Delivery` (a GUID), `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type: integration`
 and `-Target-ID`, `X-Hub-Signature-256` (HMAC-SHA256 of the body with the secret), and
 `User-Agent: GitHub-Hookshot/...`. The body is the event's payload plus `installation`. Events a
@@ -320,7 +339,8 @@ Templates are embedded in the binary (`ui/`) and use no JavaScript.
 With `Options.Runner` (or `--sofa`), ghemu runs workflows as GitHub does for Sofa:
 
 - **Triggers.** An event starts the workflows on the default branch whose `on:` matches (event, `types`,
-  `branches`, `workflows`); a job whose `if:` is false is `skipped`. Events a `GITHUB_TOKEN` caused start
+  `branches`, `workflows`); a `push` and a `merge_group` start those of the commit they are about, on its
+  branch; a job whose `if:` is false is `skipped`. Events a `GITHUB_TOKEN` caused start
   nothing, except `workflow_dispatch` and `repository_dispatch`. Expressions cover what Sofa's generated
   workflows use: contexts (`github`, `inputs`, `secrets`, `env`), operators, and `contains`,
   `startsWith`, `endsWith`, `fromJSON`, `toJSON`, `format`, `join`.

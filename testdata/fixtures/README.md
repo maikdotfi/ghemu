@@ -35,7 +35,11 @@ GitHub's examples also give `webhooks/workflow_run.completed.json` (octokit/webh
 `check_suite.completed`, `status`, `installation.*` and `installation_repositories.*`, and
 `rest/installations.json`, `installation-repositories.json`, `webhook-config.json`, `hook-deliveries.json`
 and `hook-delivery.json` (the `base-installation-items`, `repository-paginated-2`, `webhook-config`,
-`hook-delivery-items` and `hook-delivery` examples). None of these are recorded yet.
+`hook-delivery-items` and `hook-delivery` examples). None of these are recorded yet. Nor are the
+examples for the events Amp's GitHub subscriptions use: `webhooks/push.json` (octokit's
+`push/with-new-branch`), `create`, `delete`, `workflow_job.*`, `merge_group.checks_requested`,
+`pull_request_review.submitted` and `pull_request.{review_requested,review_request_removed,
+ready_for_review,converted_to_draft}`.
 
 Not recorded: `installation.json` and `installation-token.json`, which need the GitHub App's key; and
 a merge refused while checks are pending (`405`), which needs branch protection or a ruleset, and

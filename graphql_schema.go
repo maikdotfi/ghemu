@@ -967,6 +967,13 @@ func init() {
 			return strings.ToUpper(st)
 		}),
 		"reviewDecision": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any { return upper(reviewDecision(p)) }),
+		"isInMergeQueue": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any { return p.queue != nil }),
+		"mergeQueueEntry": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any {
+			if p.queue == nil {
+				return nil
+			}
+			return queueNode(g)
+		}),
 		"additions": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any {
 			files, _ := x.e.prFiles(g.r, p)
 			n := 0
@@ -1209,7 +1216,53 @@ func init() {
 		"comments": emptyConn("PullRequestReviewCommentConnection"),
 	})
 
+	gqlType("MergeQueueEntry", map[string]gqlResolver{
+		"id":                   val(func(g gQueue) any { return nodeID("MQE", g.iss.pr.id) }),
+		"position":             val(func(g gQueue) any { return g.pos }),
+		"state":                val(func(g gQueue) any { return g.state }),
+		"enqueuedAt":           val(func(g gQueue) any { return ts(g.q.enqueuedAt) }),
+		"enqueuer":             val(func(g gQueue) any { return userNode(g.q.by) }),
+		"pullRequest":          val(func(g gQueue) any { return issueNode(g.r, g.iss) }),
+		"jump":                 constant(false),
+		"solo":                 constant(false),
+		"estimatedTimeToMerge": constant(nil),
+		"headCommit": val(func(g gQueue) any {
+			if g.q.groupSHA == "" {
+				return nil
+			}
+			return gqlNode{"Commit", gCommit{r: g.r, sha: g.q.groupSHA}}
+		}),
+		"baseCommit": val(func(g gQueue) any {
+			if g.q.groupBase == "" {
+				return nil
+			}
+			return gqlNode{"Commit", gCommit{r: g.r, sha: g.q.groupBase}}
+		}),
+	})
+
 	gqlType("Mutation", gqlMutations())
+}
+
+// gQueue is a merge queue entry: a copy, so that a dequeued one still reads.
+type gQueue struct {
+	r     *repo
+	iss   *issue
+	q     queueEntry
+	pos   int
+	state string // QUEUED, AWAITING_CHECKS, MERGEABLE, UNMERGEABLE, or LOCKED once it left
+}
+
+func queueNode(g gIssue) any {
+	q := g.iss.pr.queue
+	if q == nil {
+		return nil
+	}
+	pos := slices.Index(g.r.queue, g.iss) + 1
+	state := "AWAITING_CHECKS"
+	if q.groupSHA == "" {
+		state = "QUEUED"
+	}
+	return gqlNode{"MergeQueueEntry", gQueue{g.r, g.iss, *q, pos, state}}
 }
 
 // repoUsers lists the people who may be assigned or asked to review: the
@@ -1629,6 +1682,51 @@ func gqlMutations() map[string]gqlResolver {
 				return nil, gqlFromREST(rerr)
 			}
 			return issuePayload("pullRequest", g), nil
+		}),
+		"enqueuePullRequest": m(func(x *gqlExec, in map[string]any) (obj, error) {
+			g, err := x.issueArg(in, "pullRequestId", true)
+			if err != nil {
+				return nil, err
+			}
+			if err := x.need("contents"); err != nil {
+				return nil, err
+			}
+			x.e.mu.Unlock()
+			g.r.gitMu.Lock()
+			x.e.mu.Lock()
+			defer g.r.gitMu.Unlock()
+			if rerr := x.e.enqueue(g.r, g.iss, x.actor(), strArg(in, "expectedHeadOid")); rerr != nil {
+				return nil, gqlFromREST(rerr)
+			}
+			// The queue may have merged it already.
+			entry := queueNode(g)
+			if entry == nil {
+				entry = gqlNode{"MergeQueueEntry", gQueue{g.r, g.iss, queueEntry{by: x.actor().user, enqueuedAt: x.e.clock.Now()}, 0, "LOCKED"}}
+			}
+			return obj{"mergeQueueEntry": entry}, nil
+		}),
+		"dequeuePullRequest": m(func(x *gqlExec, in map[string]any) (obj, error) {
+			g, err := x.issueArg(in, "id", true)
+			if err != nil {
+				return nil, err
+			}
+			if err := x.need("contents"); err != nil {
+				return nil, err
+			}
+			x.e.mu.Unlock()
+			g.r.gitMu.Lock()
+			x.e.mu.Lock()
+			defer g.r.gitMu.Unlock()
+			entry := queueNode(g)
+			if entry == nil {
+				return nil, gqlErrorf("UNPROCESSABLE", "Pull request is not in the merge queue")
+			}
+			x.e.dequeue(g.r, g.iss, x.actor(), "MANUAL")
+			x.e.advanceQueue(g.r)
+			e := entry.(gqlNode)
+			gq := e.v.(gQueue)
+			gq.state = "LOCKED"
+			return obj{"mergeQueueEntry": gqlNode{"MergeQueueEntry", gq}}, nil
 		}),
 		"updatePullRequestBranch": m(func(x *gqlExec, in map[string]any) (obj, error) {
 			g, err := x.issueArg(in, "pullRequestId", true)
