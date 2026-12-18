@@ -1005,8 +1005,6 @@ func init() {
 		}),
 		"reviewDecision": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any { return upper(reviewDecision(p)) }),
 		"isInMergeQueue": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any { return p.queue != nil }),
-		// false, so gh pr merge merges at once; the queue is only for enqueuePullRequest.
-		"isMergeQueueEnabled": constant(false),
 		"mergeQueueEntry": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any {
 			if p.queue == nil {
 				return nil

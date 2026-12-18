@@ -327,12 +327,9 @@ func init() {
 			}
 			return n, nil
 		}),
-<<<<<<< Updated upstream
 		// gh pr merge asks; false so it merges directly. Enqueue through
 		// enqueuePullRequest instead.
 		"isMergeQueueEnabled": constant(false),
-=======
->>>>>>> Stashed changes
 	})
 
 	gqlType("Commit", map[string]gqlResolver{
