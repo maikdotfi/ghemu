@@ -52,6 +52,7 @@ func (e *Emulator) uiRoutes(mux *http.ServeMux) {
 		"/{owner}/{repo}/commits":                     e.uiCommits,
 		"/{owner}/{repo}/commits/{rest...}":           e.uiCommits,
 		"/{owner}/{repo}/commit/{sha}":                e.uiCommit,
+		"/{owner}/{repo}/compare/{rest...}":           e.uiCompare,
 		"/{owner}/{repo}/issues":                      e.uiIssues,
 		"/{owner}/{repo}/pulls":                       e.uiIssues,
 		"/{owner}/{repo}/issues/{n}":                  e.uiIssue,
@@ -313,7 +314,23 @@ type fileView struct {
 	Lines                  []diffLine
 }
 
-type diffLine struct{ Kind, Old, New, Text string }
+type diffLine struct {
+	Kind, Old, New, Text string
+	Threads              []threadView // review threads on this line
+}
+
+// threadView is a review thread: its place, the diff it quotes, its comments.
+type threadView struct {
+	Path, Line         string
+	Outdated, Resolved bool
+	Hunk               []diffLine
+	Comments           []threadComment
+}
+
+type threadComment struct {
+	Author, Body string
+	When         ago
+}
 
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)`)
 
@@ -355,6 +372,7 @@ type eventFields struct {
 		PullRequest any `json:"pull_request"`
 	} `json:"issue"`
 	PullRequest *struct {
+		Number         int    `json:"number"`
 		Merged         bool   `json:"merged"`
 		MergeCommitSHA string `json:"merge_commit_sha"`
 	} `json:"pull_request"`
@@ -362,6 +380,9 @@ type eventFields struct {
 	Comment *struct {
 		Body string `json:"body"`
 	} `json:"comment"`
+	Review *struct {
+		ID int64 `json:"id"`
+	} `json:"review"`
 	After string `json:"after"`
 }
 
@@ -370,6 +391,9 @@ func parseEvent(ev Event) eventFields {
 	_ = json.Unmarshal(ev.Payload, &f)
 	if f.Number == 0 && f.Issue != nil {
 		f.Number = f.Issue.Number
+	}
+	if f.Number == 0 && f.PullRequest != nil {
+		f.Number = f.PullRequest.Number
 	}
 	return f
 }
@@ -639,7 +663,7 @@ func (e *Emulator) uiCommit(w http.ResponseWriter, r *http.Request) {
 		e.uiNotFound(w)
 		return
 	}
-	from := "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // the empty tree
+	from := emptyTree
 	if len(ci.parents) > 0 {
 		from = ci.parents[0]
 	}
@@ -759,10 +783,12 @@ type issueView struct {
 }
 
 type timelineItem struct {
-	Kind, Actor, Body string // Kind: comment, labeled, unlabeled, closed, reopened, merged, pushed
+	Kind, Actor, Body string // Kind: comment, labeled, unlabeled, closed, reopened, merged, pushed, reviewed
 	When              ago
 	Label             labelView
 	SHA, Short, URL   string
+	State             string       // a review's
+	Threads           []threadView // the threads a review started
 }
 
 type prView struct {
@@ -809,8 +835,9 @@ func (e *Emulator) uiIssue(w http.ResponseWriter, r *http.Request) {
 		Opened: ago{iss.createdAt, now}, Comments: len(iss.comments), Labels: labelViews(iss.labels), Participants: []string{iss.user.login}}
 	v.URL = fmt.Sprintf("%s/issues/%d", base, n)
 	seen := map[string]bool{iss.user.login: true}
+	byReview, byLine := e.uiThreads(rp, iss, now)
 	for _, ev := range e.events {
-		if !strings.EqualFold(ev.Repo, nav.FullName) || (ev.Name != "issues" && ev.Name != "pull_request" && ev.Name != "issue_comment") {
+		if !strings.EqualFold(ev.Repo, nav.FullName) || (ev.Name != "issues" && ev.Name != "pull_request" && ev.Name != "issue_comment" && ev.Name != "pull_request_review") {
 			continue
 		}
 		f := parseEvent(ev)
@@ -821,6 +848,12 @@ func (e *Emulator) uiIssue(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case ev.Name == "issue_comment" && ev.Action == "created" && f.Comment != nil:
 			it.Kind, it.Body = "comment", f.Comment.Body
+		case ev.Name == "pull_request_review":
+			rv := iss.pr.review(f.Review.ID)
+			if rv == nil || (rv.body == "" && rv.state == "COMMENTED" && len(byReview[rv]) == 0) {
+				continue // a reply, shown in its thread
+			}
+			it.Kind, it.State, it.Body, it.Threads = "reviewed", rv.state, rv.body, byReview[rv]
 		case (ev.Action == "labeled" || ev.Action == "unlabeled") && f.Label != nil:
 			it.Label = newLabel(f.Label.Name, f.Label.Color)
 		case ev.Action == "closed" && f.PullRequest != nil && f.PullRequest.Merged:
@@ -886,9 +919,103 @@ func (e *Emulator) uiIssue(w http.ResponseWriter, r *http.Request) {
 			pv.Commits, _ = strconv.Atoi(c)
 			fcs, _ := e.diffFiles(rp.gitDir, mb, pv.HeadSHA)
 			pv.Files = fileViews(fcs)
+			for i := range pv.Files {
+				for j, l := range pv.Files[i].Lines {
+					side, n := "RIGHT", l.New
+					if l.Kind == "del" {
+						side, n = "LEFT", l.Old
+					}
+					pv.Files[i].Lines[j].Threads = byLine[pv.Files[i].Name+"\x00"+side+n]
+				}
+			}
 		}
 	}
 	e.render(w, http.StatusOK, "issue", page{Title: fmt.Sprintf("%s · #%d · %s · ghemu", v.Title, n, nav.FullName), Repo: nav, Tab: tab, Now: now, D: v})
+}
+
+// uiThreads are the PR's submitted review threads, by the review that
+// started each, and by the line of the current diff each is on
+// ("path\x00SIDE<line>") unless outdated. e.mu must be held.
+func (e *Emulator) uiThreads(rp *repo, iss *issue, now time.Time) (map[*review][]threadView, map[string][]threadView) {
+	byReview, byLine := map[*review][]threadView{}, map[string][]threadView{}
+	if iss.pr == nil {
+		return byReview, byLine
+	}
+	for _, t := range prThreads(iss.pr, nil) {
+		root := t.root
+		a := e.anchorOf(rp, iss.pr, root)
+		tv := threadView{Path: root.path, Outdated: a.outdated, Resolved: root.resolvedBy != nil}
+		if root.line > 0 {
+			tv.Line = strconv.Itoa(root.line)
+		}
+		hunk := strings.Split(root.diffHunk, "\n")
+		for _, l := range hunk[max(0, len(hunk)-4):] {
+			kind := "ctx"
+			switch {
+			case l == "":
+				continue
+			case strings.HasPrefix(l, "@@"):
+				kind = "hunk"
+			case strings.HasPrefix(l, "+"):
+				kind = "add"
+			case strings.HasPrefix(l, "-"):
+				kind = "del"
+			}
+			tv.Hunk = append(tv.Hunk, diffLine{Kind: kind, Text: l})
+		}
+		for _, rc := range t.comments {
+			tv.Comments = append(tv.Comments, threadComment{Author: rc.user.login, Body: rc.body, When: ago{rc.createdAt, now}})
+		}
+		byReview[root.review] = append(byReview[root.review], tv)
+		if !a.outdated && root.subject == "line" {
+			k := root.path + "\x00" + root.side + strconv.Itoa(a.line)
+			byLine[k] = append(byLine[k], tv)
+		}
+	}
+	return byReview, byLine
+}
+
+type compareView struct {
+	Base, Head, Status   string
+	Ahead, Behind        int
+	Commits              []commitRow
+	Files                []fileView
+	Additions, Deletions int
+}
+
+// uiCompare is /compare/{base}...{head}: the commits of head not in base,
+// and the diff from where they diverged.
+func (e *Emulator) uiCompare(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	rp, nav := e.uiRepo(r)
+	now := e.clock.Now()
+	var cmp comparison
+	ok := false
+	spec := strings.TrimSuffix(strings.TrimSuffix(r.PathValue("rest"), ".diff"), ".patch")
+	if rp != nil {
+		cmp, ok = e.compareRefs(rp, spec)
+	}
+	e.mu.Unlock()
+	if !ok {
+		e.uiNotFound(w)
+		return
+	}
+	base, head, _ := strings.Cut(spec, "...")
+	if head == "" {
+		base, head, _ = strings.Cut(spec, "..")
+	}
+	v := compareView{Base: base, Head: head, Status: cmp.status, Ahead: cmp.ahead, Behind: cmp.behind}
+	rows := e.uiLog(rp.gitDir, "/"+nav.FullName, cmp.mergeBase+".."+cmp.head, "", 250, now)
+	for i := len(rows) - 1; i >= 0; i-- {
+		v.Commits = append(v.Commits, rows[i])
+	}
+	fcs, _ := e.diffFiles(rp.gitDir, cmp.mergeBase, cmp.head)
+	v.Files = fileViews(fcs)
+	for _, f := range v.Files {
+		v.Additions += f.Additions
+		v.Deletions += f.Deletions
+	}
+	e.render(w, http.StatusOK, "compare", page{Title: "Comparing " + spec + " · " + nav.FullName + " · ghemu", Repo: nav, Tab: "code", Now: now, D: v})
 }
 
 // ---- Actions ----

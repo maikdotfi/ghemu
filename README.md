@@ -178,14 +178,35 @@ REST at `/api/v3`, everything in `docs/github.md` part 1:
   JWTs are checked: RS256 by the App's key, `iss`, `iat` in the past, `exp` in the future and at most 10
   minutes after `iat`. Installation tokens last an hour (`Options.TokenTTL`).
 - **Issues:** list (issues and PRs, newest first: `state`, `labels`, `sort`, `direction`, `since`,
-  `assignee`, `creator`, `mentioned`), labels (add, remove: `404` when absent), comments (list, add),
-  `PATCH` (close), `GET`.
+  `assignee`, `creator`, `mentioned`), labels (add, remove: `404` when absent), comments (list, add,
+  `GET` and `PATCH` by id), `PATCH` (close), `GET`, and reactions on issues, PRs and comments (`GET`,
+  `POST`: `201`, or `200` for one the user already gave; `DELETE`).
 - A path or method ghemu does not serve answers `404 {"message": "Not Found"}`, as GitHub does.
 - **PRs:** find by head (`state`, `sort`, `direction`, `base`), files, merge (`merge`, `squash`,
   `rebase`; `405` while checks are pending or failing or on a conflict, `409` when `sha` is not the head;
   a merge into the default branch closes the issues the body names with `close`, `fixes`, `resolved`
   and the like, followed by `#N`), create (`422` for a duplicate head or no commits), `PATCH` (title,
-  body, state, base), and `requested_reviewers` (list, request, remove; `422` for a non-collaborator).
+  body, state, base), `requested_reviewers` (list, request, remove; `422` for a non-collaborator), and
+  `commits`.
+- **Review comments** on lines of a PR's diff: list (`sort`, `direction`, `since`), create by `line` and
+  `side` (with `start_line` for a range), by `position` in the file's patch, or on the file
+  (`subject_type: file`); reply with `in_reply_to` or `POST .../comments/{id}/replies`; `GET`, `PATCH`,
+  `DELETE /pulls/comments/{id}`, and reactions. As on GitHub, each single comment or reply is a review of
+  its own, a thread moves to each new head while its file is unchanged there, and goes outdated
+  (`position` and `line` null, `original_*` kept) once it changes. `diff_hunk` runs from the hunk's
+  header to the line.
+- **Reviews:** list, create (`event` `APPROVE`, `REQUEST_CHANGES`, `COMMENT`, or none to leave it
+  `PENDING`, with `comments`), `GET`, its comments, and `POST .../reviews/{id}/events` to submit a pending
+  one. Only its author sees a pending review and its comments.
+- **Commits:** list (`sha`, `path`, `author`, `since`, `until`), `GET /commits/{ref}` with `files` and
+  `stats` (or as a diff or patch with `Accept`), the PRs a commit belongs to (`/commits/{ref}/pulls`),
+  and its check suites. `GET /compare/{base}...{head}` gives `status`, `ahead_by`, `behind_by`, the merge
+  base, up to 250 commits and the files, as JSON, a diff or a patch; it compares a PR's previous head to
+  its new one as well as branches.
+- **Search:** `GET /search/issues` with words and the qualifiers `repo`, `org`/`user`, `is` and `type`
+  (`pr`, `issue`, `open`, `closed`, `merged`, `draft`), `state`, `author`, `assignee`, `involves`,
+  `mentions`, `commenter`, `label`, `no`, `base`, `head`, `review-requested`, `reviewed-by`, `review`, and
+  `-` to negate; `sort` (`created`, `updated`, `comments`) and `order`.
 - **Checks:** check runs (latest per name) and the combined status, of a sha or a branch.
 - **Actions:** `workflow_dispatch` (checked against the workflow file at `ref`: `404` missing, `422`
   without the trigger or with wrong inputs; `200` with the run's id for `return_run_details`),
@@ -219,6 +240,7 @@ branches; `issues` (`opened`, `labeled`, `unlabeled`, `edited`, `closed`, `reope
 (the same, plus `synchronize` on a push to its head, `closed` with `merged: true`, `review_requested`,
 `review_request_removed`, `ready_for_review`, `converted_to_draft`, `edited` with `changes` to the title,
 body or base, and `enqueued` and `dequeued` with a `reason`), `pull_request_review.submitted`,
+`pull_request_review_comment` (`created` when its review is submitted, `edited`, `deleted`),
 `issue_comment.created`, `workflow_dispatch` (with its run's id), `repository_dispatch`,
 `workflow_run.completed`, `workflow_job` (`queued`, `in_progress`, `completed`, for each Actions job),
 `merge_group` (`checks_requested`, `destroyed` with reason `merged`, `dequeued` or `invalidated`), `check_run`
@@ -241,7 +263,8 @@ with `MERGE_CONFLICT`. `github-merge-queue[bot]` makes the groups and merges.
 ## App webhooks
 
 An App with a webhook URL gets every event on the repos it is installed on, for the events it
-subscribes to (`AppOptions.Events`; nil means every event ghemu sends, `pull_request_review`, `push`,
+subscribes to (`AppOptions.Events`; nil means every event ghemu sends, `pull_request_review`,
+`pull_request_review_comment`, `push`,
 `workflow_job` and `merge_group` included), POSTed as GitHub does: `X-GitHub-Event`,
 `X-GitHub-Delivery` (a GUID), `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type: integration`
 and `-Target-ID`, `X-Hub-Signature-256` (HMAC-SHA256 of the body with the secret), and
@@ -306,6 +329,16 @@ cancel, delete) and `gh api`. For this ghemu serves GraphQL at `/api/graphql` (t
 schema `gh` uses, plus the introspection it does to pick features) and the REST endpoints `gh` calls:
 `/user`, `/meta`, labels, branches and git refs, contents, workflows, runs, jobs and their logs.
 
+GraphQL also covers what an agent reads for a PR or commit preview and review: `reviewThreads` with
+their comments (`path`, `line`, `diffSide`, `isResolved`, `isOutdated`, `diffHunk`, `replyTo`),
+`resolveReviewThread`, `unresolveReviewThread`, `addPullRequestReviewThread`,
+`addPullRequestReviewThreadReply`, `addPullRequestReviewComment`, `updatePullRequestReviewComment`,
+`deletePullRequestReviewComment`, `submitPullRequestReview`, `addPullRequestReview` with `threads`,
+`addReaction`, `removeReaction` and `reactionGroups`; `repository.object(oid:|expression:)` as a
+`Commit` with `author`, `committer`, `additions`, `deletions`, `changedFilesIfAvailable`, `parents`,
+`associatedPullRequests`, `checkSuites` and `status`; and `statusCheckRollup.contexts` with
+`checkRunCount`, `statusContextCount` and the counts by state.
+
 `gh` speaks only HTTPS to a GitHub Enterprise host, unless it is told to use a Unix socket, and it
 matches git remotes to its host without the port. So serve ghemu on a socket too, and point `gh` at
 the socket with the host of the clone URL:
@@ -319,7 +352,7 @@ gh pr list
 ```
 
 Step output a Runner writes to `Job.Log` (`ExecRunner` writes it there) is the step's log. Not there:
-forks, review comments on lines, milestones, projects, releases, artifacts (always none), and
+forks, milestones, projects, releases, artifacts (always none), and
 `gh issue delete`. A field ghemu does not know is a GraphQL error, so a gap shows at once.
 
 ## The web UI
@@ -327,7 +360,8 @@ forks, review comments on lines, milestones, projects, releases, artifacts (alwa
 Open the emulator's base URL in a browser. The pages are laid out like GitHub's and live at GitHub's
 URLs, so every `html_url` ghemu returns opens one: the repos and recent events (`/`), an owner's repos
 (`/{owner}`), code (`/{o}/{r}`, `/tree/{ref}/{path}`, `/blob/{ref}/{path}`, `/commits/{ref}`,
-`/commit/{sha}`), issues and pull requests with their timeline, checks and diff (`/issues`, `/pulls`,
+`/commit/{sha}`, `/compare/{base}...{head}`), issues and pull requests with their timeline, reviews,
+checks and diff, review threads in the conversation and on their lines (`/issues`, `/pulls`,
 `/issues/{n}`, `/pull/{n}`, `/pull/{n}/files`), and Actions (`/actions`, `/actions/runs/{id}`, its jobs
 and steps). Times are on the emulator's clock. The UI only changes labels: an issue's or PR's sidebar
 adds and removes them as the repo owner, since the UI has no sign-in. Do everything else through the

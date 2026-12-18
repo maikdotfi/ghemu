@@ -362,6 +362,7 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "POST /repos/{owner}/{repo}/pulls/{number}/requested_reviewers", tok, e.postReviewRequests)
 	e.handle(mux, "DELETE /repos/{owner}/{repo}/pulls/{number}/requested_reviewers", tok, e.deleteReviewRequests)
 	e.handle(mux, "PUT /repos/{owner}/{repo}/pulls/{number}/merge", routeOpts{auth: authToken, gitLock: true}, e.mergePull)
+	e.moreRoutes(mux) // reviews, reactions, commits, compare, search: rest_reviews.go
 
 	// Checks
 	e.handle(mux, "GET /repos/{owner}/{repo}/commits/{ref}/check-runs", tok, e.listCheckRuns)

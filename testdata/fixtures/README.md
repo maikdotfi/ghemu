@@ -39,7 +39,14 @@ and `hook-delivery.json` (the `base-installation-items`, `repository-paginated-2
 examples for the events Amp's GitHub subscriptions use: `webhooks/push.json` (octokit's
 `push/with-new-branch`), `create`, `delete`, `workflow_job.*`, `merge_group.checks_requested`,
 `pull_request_review.submitted` and `pull_request.{review_requested,review_request_removed,
-ready_for_review,converted_to_draft}`.
+ready_for_review,converted_to_draft}`. Nor are `webhooks/pull_request_review_comment.{created,edited,
+deleted}` and the REST examples for review comments, reviews, commits, compare, check suites, reactions
+and issue search: `rest/review-comment.json` and `review-comments.json`
+(`pull-request-review-comment`, `-items`), `review.json` and `reviews.json` (`pull-request-review`,
+`-items`), `requested-reviewers.json` (`pull-request-review-request`), `commit.json`, `commits.json`
+(`commit-items`), `commit-pulls.json` (`pull-request-simple-items`), `compare.json`
+(`commit-comparison`), `check-suites.json` (`check-suite-paginated`), `reaction.json`, `reactions.json`
+(`reaction-items`) and `search-issues.json` (`issue-search-result-item-paginated`).
 
 Not recorded: `installation.json` and `installation-token.json`, which need the GitHub App's key; and
 a merge refused while checks are pending (`405`), which needs branch protection or a ruleset, and

@@ -1,0 +1,20 @@
+{{define "content"}}{{with .D}}
+<h2 style="margin:0 0 8px;font-size:24px;font-weight:400">Comparing changes</h2>
+<div class="Box" style="margin-bottom:16px">
+ <div class="Box-row" style="align-items:center">{{icon "git-branch"}} base: <code class="pill mono" style="color:#0969da">{{.Base}}</code> ← compare: <code class="pill mono" style="color:#0969da">{{.Head}}</code>
+  <span class="muted" style="margin-left:auto">{{if eq .Status "identical"}}These are identical.{{else if eq .Status "behind"}}{{.Head}} is {{plural .Behind "commit"}} behind {{.Base}}.{{else}}{{plural .Ahead "commit"}} ahead{{if .Behind}}, {{plural .Behind "commit"}} behind{{end}}.{{end}}</span></div>
+</div>
+{{if .Commits}}
+<p class="muted">{{plural (len .Commits) "commit"}} · {{plural (len .Files) "file changed"}} with <strong class="c-success">{{plural .Additions "addition"}}</strong> and <strong class="c-failure">{{plural .Deletions "deletion"}}</strong>.</p>
+<div class="Box" style="margin-bottom:16px">
+ {{range .Commits}}
+ <div class="Box-row">
+  <div style="flex:1;min-width:0"><a class="issue-title" style="font-size:14px" href="{{.URL}}">{{.Subject}}</a>
+   <div class="list-meta">{{template "avatar" .Author}} <strong>{{.Author}}</strong> committed <span title="{{.When.Full}}">{{.When}}</span></div></div>
+  <a class="btn mono" href="{{.URL}}">{{.Short}}</a>
+ </div>
+ {{end}}
+</div>
+{{template "diff" .Files}}
+{{else}}<div class="Box"><div class="blankslate">There isn’t anything to compare. {{.Head}} has no commits that {{.Base}} doesn’t.</div></div>{{end}}
+{{end}}{{end}}

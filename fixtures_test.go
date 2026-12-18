@@ -36,7 +36,7 @@ var ignored = []string{
 var dataOnly = []string{
 	"inputs", "request.inputs", "client_payload", "permissions", "check_runs[].app.permissions", "[].permissions",
 	"installation.permissions", "check_run.app.permissions", "check_run.check_suite.app.permissions",
-	"check_suite.app.permissions", "repositories[].custom_properties", "request.headers", "response.headers",
+	"check_suite.app.permissions", "check_suites[].app.permissions", "repositories[].custom_properties", "request.headers", "response.headers",
 }
 
 func isIgnored(path string) bool {

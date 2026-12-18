@@ -34,7 +34,7 @@ const hookTimeout = 10 * time.Second
 // github_app_authorization go to every App.
 var webhookEvents = []string{
 	"check_run", "check_suite", "create", "delete", "issue_comment", "issues", "merge_group",
-	"pull_request", "pull_request_review", "push", "repository_dispatch", "status",
+	"pull_request", "pull_request_review", "pull_request_review_comment", "push", "repository_dispatch", "status",
 	"workflow_dispatch", "workflow_job", "workflow_run",
 }
 

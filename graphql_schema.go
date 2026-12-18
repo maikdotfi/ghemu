@@ -180,6 +180,15 @@ func (e *Emulator) gqlFind(id string) (gqlNode, *repo, bool) {
 					}
 				}
 			}
+		case "PRRC", "PRRT":
+			if iss, rc := r.findReviewComment(n); rc != nil {
+				if kind == "PRRC" {
+					return gqlNode{"PullRequestReviewComment", gReviewComment{r, iss, rc}}, r, true
+				}
+				if rc.replyTo == nil {
+					return gqlNode{"PullRequestReviewThread", gThread{r, iss, rc}}, r, true
+				}
+			}
 		}
 	}
 	return gqlNode{}, nil, false
@@ -424,27 +433,49 @@ func searchTokens(q string) []string {
 	return out
 }
 
-// search answers search(type: ISSUE): issues and PRs, filtered by the
-// qualifiers gh writes (repo, is, type, state, author, assignee, label,
-// base, head, draft, mentions), and words in the title or body.
+// search answers search(type: ISSUE) with searchIssues.
 func (x *gqlExec) search(args map[string]any) (any, error) {
 	if t := strArg(args, "type"); t != "ISSUE" && t != "ISSUE_ADVANCED" {
 		return conn("SearchResultItemConnection", nil, args), nil
 	}
+	hits := x.e.searchIssues(x.c.tok, strArg(args, "query"))
+	items := make([]any, len(hits))
+	for i, h := range hits {
+		items[i] = issueNode(h.r, h.iss)
+	}
+	// gh pages issue searches with last:, meaning the first results.
+	if _, ok := args["first"]; !ok {
+		if n, ok := args["last"]; ok {
+			args = map[string]any{"first": n, "after": args["after"]}
+		}
+	}
+	return conn("SearchResultItemConnection", items, args), nil
+}
+
+type searchHit struct {
+	r   *repo
+	iss *issue
+}
+
+// searchIssues finds the issues and PRs tok sees, newest first, filtered by
+// the qualifiers gh and agents write (repo, is, type, state, author,
+// assignee, label, base, head, draft, mentions, involves, commenter,
+// review-requested, reviewed-by, review), and words in the title or body.
+func (e *Emulator) searchIssues(tok *token, query string) []searchHit {
 	type cond struct {
 		neg      bool
 		key, val string
 	}
 	var conds []cond
 	var words []string
-	for _, tok := range searchTokens(strArg(args, "query")) {
-		if tok == "OR" || tok == "AND" {
+	for _, w := range searchTokens(query) {
+		if w == "OR" || w == "AND" {
 			continue
 		}
-		neg := strings.HasPrefix(tok, "-")
-		k, v, ok := strings.Cut(strings.TrimPrefix(tok, "-"), ":")
+		neg := strings.HasPrefix(w, "-")
+		k, v, ok := strings.Cut(strings.TrimPrefix(w, "-"), ":")
 		if !ok {
-			words = append(words, strings.ToLower(tok))
+			words = append(words, strings.ToLower(w))
 			continue
 		}
 		conds = append(conds, cond{neg, strings.ToLower(k), v})
@@ -500,6 +531,10 @@ func (x *gqlExec) search(args map[string]any) (any, error) {
 				ok = iss.pr != nil && iss.pr.headRef == c.val
 			case "mentions":
 				ok = mentions(iss, c.val)
+			case "commenter":
+				ok = commented(iss, c.val)
+			case "involves":
+				ok = strings.EqualFold(iss.user.login, c.val) || hasAssignee(iss, c.val) || mentions(iss, c.val) || commented(iss, c.val)
 			case "review-requested":
 				ok = false
 				if iss.pr != nil {
@@ -533,18 +568,14 @@ func (x *gqlExec) search(args map[string]any) (any, error) {
 		}
 		return true
 	}
-	type hit struct {
-		r   *repo
-		iss *issue
-	}
-	var hits []hit
-	for _, r := range x.e.repos {
-		if !x.c.tok.canSee(r) {
+	var hits []searchHit
+	for _, r := range e.repos {
+		if !tok.canSee(r) {
 			continue
 		}
 		for _, iss := range r.issues {
 			if match(r, iss) {
-				hits = append(hits, hit{r, iss})
+				hits = append(hits, searchHit{r, iss})
 			}
 		}
 	}
@@ -558,17 +589,24 @@ func (x *gqlExec) search(args map[string]any) (any, error) {
 		}
 		return hits[i].r.id > hits[j].r.id
 	})
-	items := make([]any, len(hits))
-	for i, h := range hits {
-		items[i] = issueNode(h.r, h.iss)
-	}
-	// gh pages issue searches with last:, meaning the first results.
-	if _, ok := args["first"]; !ok {
-		if n, ok := args["last"]; ok {
-			args = map[string]any{"first": n, "after": args["after"]}
+	return hits
+}
+
+// commented is whether login commented on iss or, for a PR, on its diff.
+func commented(iss *issue, login string) bool {
+	for _, c := range iss.comments {
+		if strings.EqualFold(c.user.login, login) {
+			return true
 		}
 	}
-	return conn("SearchResultItemConnection", items, args), nil
+	if iss.pr != nil {
+		for _, rc := range iss.pr.comments {
+			if rc.review.state != "PENDING" && strings.EqualFold(rc.user.login, login) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- commits and checks ----
@@ -870,7 +908,6 @@ func init() {
 		"milestone":                      constant(nil),
 		"issueType":                      constant(nil),
 		"parent":                         constant(nil),
-		"reactionGroups":                 constant([]any{}),
 		"subIssuesSummary":               constant(obj{"total": 0, "completed": 0, "percentCompleted": 0}),
 		"projectCards":                   emptyConn("ProjectCardConnection"),
 		"projectItems":                   emptyConn("ProjectV2ItemConnection"),
@@ -1061,7 +1098,6 @@ func init() {
 			}
 			return conn("ReviewRequestConnection", items, a)
 		}),
-		"reviewThreads": emptyConn("PullRequestReviewThreadConnection"),
 		"statusCheckRollup": pr(func(x *gqlExec, g gIssue, p *pull, _ map[string]any) any {
 			return commitRollup(gCommit{g.r, p.headSHA, g.iss})
 		}),
@@ -1182,7 +1218,6 @@ func init() {
 		"includesCreatedEdit": val(func(g gComment) any { return !g.c.updatedAt.Equal(g.c.createdAt) }),
 		"isMinimized":         constant(false),
 		"minimizedReason":     constant(""),
-		"reactionGroups":      constant([]any{}),
 		"url": on(func(x *gqlExec, g gComment, _ map[string]any) (any, error) {
 			return x.e.commentJSON(g.r, g.iss, g.c)["html_url"], nil
 		}),
@@ -1209,11 +1244,9 @@ func init() {
 		"createdAt":           val(func(g gReview) any { return ts(g.rv.submittedAt) }),
 		"includesCreatedEdit": constant(false),
 		"commit":              val(func(g gReview) any { return gqlNode{"Commit", gCommit{r: g.r, sha: g.rv.commitSHA}} }),
-		"reactionGroups":      constant([]any{}),
 		"url": on(func(x *gqlExec, g gReview, _ map[string]any) (any, error) {
 			return x.e.reviewJSON(g.r, g.iss, g.rv)["html_url"], nil
 		}),
-		"comments": emptyConn("PullRequestReviewCommentConnection"),
 	})
 
 	gqlType("MergeQueueEntry", map[string]gqlResolver{
@@ -1655,7 +1688,7 @@ func gqlMutations() map[string]gqlResolver {
 			if err := x.need("pull_requests"); err != nil {
 				return nil, err
 			}
-			rv, rerr := x.e.submitReview(g.r, g.iss, x.actor(), strArg(in, "event"), strArg(in, "body"))
+			rv, rerr := x.e.addReview(g.r, g.iss, x.actor(), strArg(in, "event"), strArg(in, "body"), strArg(in, "commitOID"), reviewDrafts(in))
 			if rerr != nil {
 				return nil, gqlFromREST(rerr)
 			}

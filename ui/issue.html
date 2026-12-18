@@ -37,6 +37,15 @@
     <div class="Box-body">{{.Body}}</div>
    </div>
   </div>
+  {{else if eq .Kind "reviewed"}}
+  <div class="comment review">
+   <img class="avatar" src="/avatars/u/{{.Actor}}" width="40" height="40" alt="@{{.Actor}}">
+   <div class="Box">
+    <div class="Box-header"><span><strong>{{.Actor}}</strong> <span class="muted">{{if eq .State "APPROVED"}}approved these changes{{else if eq .State "CHANGES_REQUESTED"}}requested changes{{else}}reviewed{{end}} <span title="{{.When.Full}}">{{.When}}</span></span></span></div>
+    {{if .Body}}<div class="Box-body">{{.Body}}</div>{{end}}
+    {{range .Threads}}{{template "thread" .}}{{end}}
+   </div>
+  </div>
   {{else}}
   <div class="event">
    <span class="badge {{.Kind}}">{{if eq .Kind "merged"}}{{icon "git-merge"}}{{else if eq .Kind "closed"}}{{icon "issue-closed"}}{{else if eq .Kind "reopened"}}{{icon "issue-opened"}}{{else if eq .Kind "pushed"}}{{icon "git-commit"}}{{else}}{{icon "tag"}}{{end}}</span>

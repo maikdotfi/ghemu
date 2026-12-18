@@ -31,6 +31,7 @@ type issue struct {
 	closedBy    *user
 	assignees   []*user
 	comments    []*comment
+	reactions   []*reaction
 	pr          *pull // nil for an issue
 }
 
@@ -38,10 +39,10 @@ type issue struct {
 type review struct {
 	id          int64
 	user        *user
-	state       string // APPROVED, CHANGES_REQUESTED, COMMENTED
+	state       string // APPROVED, CHANGES_REQUESTED, COMMENTED, PENDING
 	body        string
 	commitSHA   string
-	submittedAt time.Time
+	submittedAt time.Time // zero while pending
 }
 
 type comment struct {
@@ -50,6 +51,7 @@ type comment struct {
 	user      *user
 	createdAt time.Time
 	updatedAt time.Time
+	reactions []*reaction
 }
 
 type pull struct {
@@ -64,8 +66,9 @@ type pull struct {
 	mergedBy    *user
 	baseAtMerge string // the base branch's head before the merge
 	reviews     []*review
-	requested   []*user     // requested reviewers who have not reviewed since
-	queue       *queueEntry // set while the PR is in the merge queue
+	comments    []*reviewComment // review comments, oldest first
+	requested   []*user          // requested reviewers who have not reviewed since
+	queue       *queueEntry      // set while the PR is in the merge queue
 }
 
 func validationFailed(errs ...map[string]any) *Error {
@@ -350,34 +353,6 @@ func (e *Emulator) unrequestReview(r *repo, iss *issue, act actor, u *user) {
 			return
 		}
 	}
-}
-
-// submitReview reviews the PR's head as the actor: event APPROVE,
-// REQUEST_CHANGES or COMMENT, as GitHub's API names them.
-func (e *Emulator) submitReview(r *repo, iss *issue, act actor, event, body string) (*review, *Error) {
-	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
-	switch {
-	case state == "":
-		return nil, validationFailed(map[string]any{"resource": "PullRequestReview", "field": "event", "code": "invalid"})
-	case iss.state != "open":
-		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Unprocessable Entity", Errors: []map[string]any{{"message": "Can not add a review to a closed pull request."}}}
-	case act.user == iss.user && state != "COMMENTED":
-		verb := map[string]string{"APPROVED": "approve", "CHANGES_REQUESTED": "request changes on"}[state]
-		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Unprocessable Entity", Errors: []map[string]any{{"message": "Can not " + verb + " your own pull request"}}}
-	case state != "APPROVED" && strings.TrimSpace(body) == "":
-		return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "Unprocessable Entity", Errors: []map[string]any{{"message": "Body can't be blank"}}}
-	}
-	rv := &review{id: e.newID(), user: act.user, state: state, body: body, commitSHA: iss.pr.headSHA, submittedAt: e.clock.Now()}
-	iss.pr.reviews = append(iss.pr.reviews, rv)
-	for i, x := range iss.pr.requested {
-		if x == act.user {
-			iss.pr.requested = append(iss.pr.requested[:i:i], iss.pr.requested[i+1:]...)
-			break
-		}
-	}
-	e.touch(iss)
-	e.emit(r, "pull_request_review", "submitted", act, obj{"review": e.reviewJSON(r, iss, rv), "pull_request": e.pullJSON(r, iss, false)})
-	return rv, nil
 }
 
 // reviewDecision is GitHub's: CHANGES_REQUESTED if anyone's latest
@@ -826,7 +801,7 @@ func (h *Human) EditPR(name string, n int, ed PREdit) error {
 func (h *Human) Review(name string, n int, event, body string) (int64, error) {
 	var id int64
 	err := h.withPR(name, n, func(r *repo, iss *issue, act actor) error {
-		rv, err := h.e.submitReview(r, iss, act, event, body)
+		rv, err := h.e.addReview(r, iss, act, event, body, "", nil)
 		if err != nil {
 			return err
 		}

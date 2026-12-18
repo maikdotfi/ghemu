@@ -18,6 +18,14 @@ type obj = map[string]any
 
 func ts(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
 
+// tsZero is t, or null for the zero time.
+func tsZero(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return ts(t)
+}
+
 func tsp(t *time.Time) any {
 	if t == nil {
 		return nil
@@ -201,10 +209,6 @@ func authorAssociation(r *repo, u *user) string {
 	return "NONE"
 }
 
-func reactions(u string) obj {
-	return obj{"url": u + "/reactions", "total_count": 0, "+1": 0, "-1": 0, "laugh": 0, "hooray": 0, "confused": 0, "heart": 0, "rocket": 0, "eyes": 0}
-}
-
 func (e *Emulator) issueJSON(r *repo, iss *issue) obj {
 	ra := e.api() + "/repos/" + r.fullName()
 	ia := fmt.Sprintf("%s/issues/%d", ra, iss.number)
@@ -229,7 +233,7 @@ func (e *Emulator) issueJSON(r *repo, iss *issue) obj {
 		"assignee": nil, "assignees": []any{}, "milestone": nil, "comments": len(iss.comments),
 		"created_at": ts(iss.createdAt), "updated_at": ts(iss.updatedAt), "closed_at": tsp(iss.closedAt),
 		"closed_by": e.userJSON(iss.closedBy), "author_association": authorAssociation(r, iss.user),
-		"active_lock_reason": nil, "body": body, "reactions": reactions(ia), "performed_via_github_app": nil,
+		"active_lock_reason": nil, "body": body, "reactions": reactionsJSON(ia, iss.reactions), "performed_via_github_app": nil,
 		"state_reason": reason, "pinned_comment": nil, "type": nil,
 		"sub_issues_summary":         obj{"total": 0, "completed": 0, "percent_completed": 0},
 		"issue_dependencies_summary": obj{"blocked_by": 0, "blocking": 0, "total_blocked_by": 0, "total_blocking": 0},
@@ -263,7 +267,7 @@ func (e *Emulator) commentJSON(r *repo, iss *issue, c *comment) obj {
 		"issue_url": fmt.Sprintf("%s/issues/%d", ra, iss.number),
 		"user":      e.userJSON(c.user), "created_at": ts(c.createdAt), "updated_at": ts(c.updatedAt),
 		"author_association": authorAssociation(r, c.user), "body": c.body,
-		"reactions": reactions(cu), "performed_via_github_app": nil, "pin": nil,
+		"reactions": reactionsJSON(cu, c.reactions), "performed_via_github_app": nil, "pin": nil,
 		"minimized": nil,
 	}
 }
@@ -275,7 +279,7 @@ func (e *Emulator) reviewJSON(r *repo, iss *issue, rv *review) obj {
 		"id": rv.id, "node_id": nodeID("PRR", rv.id), "user": e.userJSON(rv.user), "body": rv.body,
 		"state": rv.state, "html_url": fmt.Sprintf("%s#pullrequestreview-%d", ph, rv.id),
 		"pull_request_url":   fmt.Sprintf("%s/pulls/%d", ra, iss.number),
-		"author_association": authorAssociation(r, rv.user), "submitted_at": ts(rv.submittedAt), "commit_id": rv.commitSHA,
+		"author_association": authorAssociation(r, rv.user), "submitted_at": tsZero(rv.submittedAt), "commit_id": rv.commitSHA,
 		"_links": obj{"html": obj{"href": fmt.Sprintf("%s#pullrequestreview-%d", ph, rv.id)}, "pull_request": obj{"href": fmt.Sprintf("%s/pulls/%d", ra, iss.number)}},
 	}
 }
@@ -332,6 +336,11 @@ func (e *Emulator) pullJSON(r *repo, iss *issue, full bool) obj {
 	o["merged_by"] = e.userJSON(p.mergedBy)
 	o["comments"] = len(iss.comments)
 	o["review_comments"] = 0
+	for _, rc := range p.comments {
+		if rc.review.state != "PENDING" {
+			o["review_comments"] = o["review_comments"].(int) + 1
+		}
+	}
 	o["maintainer_can_modify"] = false
 	if p.merged || iss.state != "open" {
 		o["mergeable"], o["rebaseable"], o["mergeable_state"] = nil, nil, "unknown"
