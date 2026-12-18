@@ -327,7 +327,9 @@ func init() {
 			}
 			return n, nil
 		}),
-		"isInMergeQueue": constant(false),
+		// gh pr merge asks; false so it merges directly. Enqueue through
+		// enqueuePullRequest instead.
+		"isMergeQueueEnabled": constant(false),
 	})
 
 	gqlType("Commit", map[string]gqlResolver{
