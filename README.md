@@ -44,7 +44,8 @@ alice.AddLabels("kiesit/sopiix", n, "TODO")
 ev, _ := emu.LastEvent()                           // issues.labeled
 ev.WritePayload(dir + "/event.json")               // what GITHUB_EVENT_PATH holds
 
-// Point Sofa at emu.APIURL() (GitHub Enterprise Server style, <url>/api/v3)
+// Point Sofa at emu.APIURL() (GitHub Enterprise Server style, <url>/api/v3,
+// or api.<host> with Options.Layout: ghemu.LayoutDotCom; see Host layouts)
 // and clone from emu.CloneURL("kiesit/sopiix").
 emu.CompleteChecks("kiesit/sopiix", sha, "success") // let a merge through
 emu.Dispatches("kiesit/sopiix")                     // what was dispatched
@@ -87,6 +88,10 @@ go run ./cmd/ghemu serve --listen 127.0.0.1:3000 --setup ghemu.yaml
 | `--faults` | faults to inject, such as `duplicate_event=0.1,server_error=0.05` (kinds below) |
 | `--socket` | also serve on a Unix socket, for the `gh` CLI (below) |
 | `--speed` | divide ghemu's own waits by this, such as `10` (below) |
+| `--layout` | `enterprise` (default) or `dotcom`: the URLs ghemu hands out (see Host layouts) |
+| `--tls` | serve HTTPS with a certificate for `<host>` and `api.<host>`, signed by `--tls-ca` |
+| `--tls-ca` | the CA to sign with, made if missing, with its key in `<name>-key.pem` (default `ghemu-ca.pem`) |
+| `--tls-cert`, `--tls-key` | serve HTTPS with this certificate instead |
 
 ```yaml
 users: [alice]
@@ -125,6 +130,34 @@ Everything else goes through the control API, which has no authentication:
 | `PUT /faults` (`{"kind": probability}`), `GET /faults` (the log), `POST /jobs/wait` | faults, and waiting for running steps |
 | `GET /events?since=N`, `GET /events/{seq}/payload` | events, and one payload as `GITHUB_EVENT_PATH` holds it |
 | `POST /clock` (`advance`, `set`) | the manual clock |
+
+## Host layouts
+
+ghemu serves two layouts at once, picked by each request's `Host` header and path:
+
+- **GitHub Enterprise Server:** REST at `<url>/api/v3`, GraphQL at `<url>/api/graphql`, on any host.
+- **github.com and GHE.com:** on `api.<host>`, REST at the root and GraphQL at `/graphql`, as
+  `api.github.com` and `api.company.ghe.com` serve them. `<host>` itself serves the web pages and git.
+
+The URLs in REST and GraphQL responses (`url`, `html_url`, `clone_url`, `Link` and `Location`) follow
+the layout and host the request came in on, so a client that only knows github.com or GHE.com stays
+on it. Event payloads, webhooks, `GITHUB_API_URL` and `APIURL()` use the configured layout:
+`Options.Layout` or `--layout`, `enterprise` by default.
+
+A client such as Amp that takes a GHE.com host (`company.ghe.com`) and calls `https://api.<host>`
+needs both names to reach ghemu over HTTPS. `--tls` makes a CA on first start (`ghemu-ca.pem`, reused
+after) and serves a certificate it signs for `<host>`, `api.<host>`, `localhost` and `127.0.0.1`:
+
+```sh
+ghemu serve --listen 127.0.0.1:443 --url https://ghemu.test --layout dotcom --tls --setup ghemu.yaml
+echo '127.0.0.1 ghemu.test api.ghemu.test' | sudo tee -a /etc/hosts  # or the client's own resolve option
+curl --cacert ghemu-ca.pem -H 'Authorization: Bearer ghp_alice' https://api.ghemu.test/repos/kiesit/sopiix
+git -c http.sslCAInfo=$PWD/ghemu-ca.pem clone https://alice:ghp_alice@ghemu.test/kiesit/sopiix.git
+export NODE_EXTRA_CA_CERTS=$PWD/ghemu-ca.pem  # for a Node client, such as Amp
+```
+
+A port works too (`--url https://ghemu.test:3443`, `api.ghemu.test:3443`) for clients that accept one.
+In Go, `NewCA`, `IssueCert` and `TLSHosts` make the same certificate for an `httptest` TLS server.
 
 ## What it serves
 

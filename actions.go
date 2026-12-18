@@ -379,7 +379,7 @@ func (e *Emulator) exprCtx(r *repo, ru *run, tok string, env map[string]string) 
 		"ref": "refs/heads/" + ru.headBranch, "ref_name": ru.headBranch, "ref_type": "branch", "sha": ru.headSHA,
 		"head_ref": "", "base_ref": "", "actor": ru.actor.login, "triggering_actor": ru.actor.login,
 		"workflow": ru.name, "workflow_ref": full + "/" + ru.path + "@refs/heads/" + ru.headBranch,
-		"server_url": e.url, "api_url": e.api(), "graphql_url": e.url + "/api/graphql",
+		"server_url": e.url, "api_url": e.api(), "graphql_url": e.graphql(),
 	}
 	return map[string]any{
 		"github": gh, "inputs": inputs, "secrets": secrets, "env": envc, "vars": map[string]any{},

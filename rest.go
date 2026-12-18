@@ -17,7 +17,9 @@ import (
 )
 
 // Handler serves the REST API under /api/v3, ghemu's control API under
-// /_ghemu, git at /{owner}/{repo}.git, and the web UI everywhere else.
+// /_ghemu, git at /{owner}/{repo}.git, and the web UI everywhere else. On an
+// API host, api.<host>, it serves the REST API at the root and GraphQL at
+// /graphql, as api.github.com does.
 func (e *Emulator) Handler() http.Handler {
 	api := http.NewServeMux()
 	e.routes(api)
@@ -26,6 +28,18 @@ func (e *Emulator) Handler() http.Handler {
 	ui := http.NewServeMux()
 	e.uiRoutes(ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := e.apiHost(r.Host); ok {
+			if r.URL.Path == "/graphql" && r.Method == http.MethodPost {
+				e.serveGraphQL(w, r)
+				return
+			}
+			r.URL.Path = "/api/v3" + r.URL.Path
+			if r.URL.RawPath != "" {
+				r.URL.RawPath = "/api/v3" + r.URL.RawPath
+			}
+			api.ServeHTTP(w, r)
+			return
+		}
 		switch p := r.URL.Path; {
 		case p == "/api/graphql" && r.Method == http.MethodPost:
 			e.serveGraphQL(w, r)
@@ -181,6 +195,13 @@ func (e *Emulator) respond(w http.ResponseWriter, r *http.Request, status int, b
 	h.Set("X-RateLimit-Used", "1")
 	h.Set("X-RateLimit-Resource", "core")
 	h.Set("X-RateLimit-Reset", strconv.FormatInt(e.clock.Now().Unix()+3600, 10))
+	// Handlers build URLs in the configured layout; give the client its own.
+	rw := newRewriter(e.clientBases(r))
+	for _, k := range []string{"Link", "Location"} {
+		if v := h.Get(k); v != "" {
+			h.Set(k, rw.apply(v))
+		}
+	}
 	if err != nil {
 		status = err.Status
 		doc := err.doc
@@ -206,7 +227,7 @@ func (e *Emulator) respond(w http.ResponseWriter, r *http.Request, status int, b
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	b, _ := json.MarshalIndent(body, "", "  ")
 	w.WriteHeader(status)
-	_, _ = w.Write(b)
+	_, _ = w.Write([]byte(rw.apply(string(b))))
 	_, _ = w.Write([]byte("\n"))
 }
 
@@ -233,7 +254,7 @@ func (c *call) paginate(n int) (lo, hi int) {
 		if qq.Get("per_page") != "" || c.e.opts.MaxPerPage > 0 {
 			qq.Set("per_page", strconv.Itoa(per))
 		}
-		return fmt.Sprintf("<%s%s?%s>; rel=%q", c.e.url, c.r.URL.Path, qq.Encode(), rel)
+		return fmt.Sprintf("<%s%s?%s>; rel=%q", c.e.api(), strings.TrimPrefix(c.r.URL.Path, "/api/v3"), qq.Encode(), rel)
 	}
 	var links []string
 	if page > 1 {

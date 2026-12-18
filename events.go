@@ -138,7 +138,7 @@ func (e *Emulator) jobEnv(r *repo, ru *run, eventPath, tok string) []string {
 		"GITHUB_REPOSITORY_OWNER=" + r.owner.login,
 		"GITHUB_SERVER_URL=" + url,
 		"GITHUB_API_URL=" + e.api(),
-		"GITHUB_GRAPHQL_URL=" + url + "/api/graphql",
+		"GITHUB_GRAPHQL_URL=" + e.graphql(),
 		"GITHUB_REF=refs/heads/" + ru.headBranch,
 		"GITHUB_REF_NAME=" + ru.headBranch,
 		"GITHUB_REF_TYPE=branch",

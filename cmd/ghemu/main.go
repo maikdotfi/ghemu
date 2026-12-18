@@ -6,6 +6,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -104,9 +105,24 @@ func serve(args []string) error {
 	faults := fs.String("faults", "", "faults to inject, as kind=probability,... (see the README)")
 	socket := fs.String("socket", "", "also serve on this Unix socket, for the gh CLI's http_unix_socket (see the README)")
 	speed := fs.Float64("speed", 1, "divide ghemu's own waits (queue, job start, cron lateness, Retry-After) by this")
+	layoutFlag := fs.String("layout", "enterprise", "where the REST API is in the URLs ghemu hands out: enterprise (<url>/api/v3) or dotcom (api.<host>); both are served")
+	useTLS := fs.Bool("tls", false, "serve HTTPS, with a certificate for <host> and api.<host> signed by --tls-ca")
+	tlsCA := fs.String("tls-ca", "ghemu-ca.pem", "with --tls: the CA certificate to sign with, made if missing (its key in <name>-key.pem); trust it in clients")
+	tlsCert := fs.String("tls-cert", "", "serve HTTPS with this certificate (PEM) instead of one ghemu makes")
+	tlsKey := fs.String("tls-key", "", "the key of --tls-cert (PEM)")
 	_ = fs.Parse(args)
 
-	opts := ghemu.Options{DataDir: *data, MaxPerPage: *perPage, Seed: *seed, Speed: *speed}
+	layout, ok := ghemu.ParseLayout(*layoutFlag)
+	if !ok {
+		return fmt.Errorf("--layout is enterprise or dotcom")
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		return fmt.Errorf("--tls-cert and --tls-key go together")
+	}
+	if *tlsCert != "" {
+		*useTLS = true
+	}
+	opts := ghemu.Options{DataDir: *data, MaxPerPage: *perPage, Seed: *seed, Speed: *speed, Layout: layout}
 	if *sofa != "" {
 		r, err := ghemu.ExecRunner(*sofa, os.Stderr)
 		if err != nil {
@@ -140,20 +156,41 @@ func serve(args []string) error {
 	}
 	base := *extURL
 	if base == "" {
-		base = "http://" + l.Addr().String()
+		scheme := "http://"
+		if *useTLS {
+			scheme = "https://"
+		}
+		base = scheme + l.Addr().String()
 	}
 	emu.SetURL(base)
+	var tlsConfig *tls.Config
+	caPath := ""
+	if *useTLS {
+		var cert tls.Certificate
+		if cert, caPath, err = serverCert(emu, l.Addr(), *tlsCert, *tlsKey, *tlsCA); err != nil {
+			return err
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
 
 	if *setupFile != "" {
 		if err := applySetup(emu, *setupFile); err != nil {
 			return fmt.Errorf("setup %s: %w", *setupFile, err)
 		}
 	}
-	fmt.Printf("ghemu %s\n  web and git  %s\n  REST API     %s\n  control API  %s/_ghemu/\n", version(), base, emu.APIURL(), base)
+	fmt.Printf("ghemu %s\n  web and git  %s\n  REST API     %s\n  GraphQL      %s\n  control API  %s/_ghemu/\n",
+		version(), base, emu.APIURL(), emu.GraphQLURL(), base)
+	if caPath != "" {
+		fmt.Printf("  TLS CA       %s (trust it in clients)\n", caPath)
+	}
 
-	srv := &http.Server{Handler: emu.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: emu.Handler(), ReadHeaderTimeout: 30 * time.Second, TLSConfig: tlsConfig}
 	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(l) }()
+	if tlsConfig != nil {
+		go func() { errc <- srv.ServeTLS(l, "", "") }()
+	} else {
+		go func() { errc <- srv.Serve(l) }()
+	}
 	if *socket != "" {
 		_ = os.Remove(*socket)
 		ul, err := net.Listen("unix", *socket)
@@ -175,6 +212,43 @@ func serve(args []string) error {
 		_ = srv.Close()
 	}
 	return nil
+}
+
+// serverCert loads certFile and keyFile, or else issues a certificate for
+// the emulator's hosts, the listen address and localhost, signed by the CA
+// at caPath, which it makes if missing. It returns the CA's path if it used
+// one.
+func serverCert(emu *ghemu.Emulator, addr net.Addr, certFile, keyFile, caPath string) (tls.Certificate, string, error) {
+	if certFile != "" {
+		c, err := tls.LoadX509KeyPair(certFile, keyFile)
+		return c, "", err
+	}
+	keyPath := strings.TrimSuffix(caPath, ".pem") + "-key.pem"
+	caCert, err1 := os.ReadFile(caPath)
+	caKey, err2 := os.ReadFile(keyPath)
+	if os.IsNotExist(err1) && os.IsNotExist(err2) {
+		if caCert, caKey, err1 = ghemu.NewCA(); err1 != nil {
+			return tls.Certificate{}, "", err1
+		}
+		if err := os.WriteFile(caPath, caCert, 0o644); err != nil {
+			return tls.Certificate{}, "", err
+		}
+		if err := os.WriteFile(keyPath, caKey, 0o600); err != nil {
+			return tls.Certificate{}, "", err
+		}
+	} else if err := errors.Join(err1, err2); err != nil {
+		return tls.Certificate{}, "", fmt.Errorf("--tls-ca: %w", err)
+	}
+	hosts := append(emu.TLSHosts(), "localhost", "127.0.0.1", "::1")
+	if ta, ok := addr.(*net.TCPAddr); ok && !ta.IP.IsUnspecified() {
+		hosts = append(hosts, ta.IP.String())
+	}
+	c, err := ghemu.IssueCert(caCert, caKey, hosts...)
+	if err != nil {
+		return tls.Certificate{}, "", fmt.Errorf("--tls-ca %s: %w", caPath, err)
+	}
+	abs, _ := filepath.Abs(caPath)
+	return c, abs, nil
 }
 
 func applySetup(emu *ghemu.Emulator, path string) error {

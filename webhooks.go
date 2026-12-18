@@ -350,7 +350,7 @@ func (e *Emulator) listDeliveries(c *call) (int, any, *Error) {
 		qq := c.r.URL.Query()
 		qq.Set("per_page", strconv.Itoa(per))
 		qq.Set("cursor", fmt.Sprintf("v1_%d", ds[per].id))
-		c.w.Header().Set("Link", fmt.Sprintf("<%s%s?%s>; rel=\"next\"", e.url, c.r.URL.Path, qq.Encode()))
+		c.w.Header().Set("Link", fmt.Sprintf("<%s%s?%s>; rel=\"next\"", e.api(), strings.TrimPrefix(c.r.URL.Path, "/api/v3"), qq.Encode()))
 		ds = ds[:per]
 	}
 	out := []any{}

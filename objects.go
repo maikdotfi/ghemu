@@ -29,9 +29,6 @@ func nodeID(kind string, id int64) string {
 	return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("0%s%d", kind, id)))
 }
 
-func (e *Emulator) api() string  { return e.url + "/api/v3" }
-func (e *Emulator) html() string { return e.url }
-
 func (e *Emulator) hostname() string {
 	u, err := url.Parse(e.url)
 	if err != nil || u.Hostname() == "" {

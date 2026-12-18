@@ -1,5 +1,5 @@
 // Package ghemu emulates the parts of GitHub that Sofa uses: REST at GitHub
-// Enterprise Server paths (/api/v3), git over smart HTTP, App JWTs and
+// Enterprise Server paths (/api/v3) and on api.<host>, git over smart HTTP, App JWTs and
 // installation tokens, and the event payloads GitHub writes to
 // GITHUB_EVENT_PATH. It is not a general GitHub emulator.
 //
@@ -26,9 +26,18 @@ import (
 // Options configure an Emulator. The zero value works.
 type Options struct {
 	// URL is the emulator's external base URL, such as
-	// "http://127.0.0.1:8080". The REST API is at URL+"/api/v3" and repos
-	// are cloned from URL+"/{owner}/{repo}.git". Listen sets it.
+	// "http://127.0.0.1:8080". Repos are cloned from
+	// URL+"/{owner}/{repo}.git", and the REST API is where Layout puts it.
+	// Listen sets it.
 	URL string
+	// Layout is where the REST API and GraphQL are, and so the URLs ghemu
+	// puts in event payloads, webhooks and the Go API: LayoutEnterprise
+	// (the default, URL+"/api/v3") or LayoutDotCom (api.<URL's host>).
+	// Either way ghemu serves both: requests to api.<host> get REST at the
+	// root and GraphQL at /graphql, requests to /api/v3 on any host get
+	// GitHub Enterprise Server's paths, and URLs in REST and GraphQL
+	// responses follow the layout the request came in on.
+	Layout Layout
 	// DataDir holds the bare git repos. Empty means a temporary directory,
 	// removed by Close.
 	DataDir string
@@ -172,8 +181,21 @@ func (e *Emulator) URL() string {
 	return e.url
 }
 
-// APIURL returns the REST base URL, URL()+"/api/v3".
-func (e *Emulator) APIURL() string { return e.URL() + "/api/v3" }
+// APIURL returns the REST base URL: URL()+"/api/v3", or https://api.<host>
+// in LayoutDotCom.
+func (e *Emulator) APIURL() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.api()
+}
+
+// GraphQLURL returns the GraphQL URL: URL()+"/api/graphql", or
+// https://api.<host>/graphql in LayoutDotCom.
+func (e *Emulator) GraphQLURL() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.graphql()
+}
 
 // SetURL sets the external base URL, for when the emulator is served by
 // something other than Listen.
