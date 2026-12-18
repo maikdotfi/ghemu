@@ -195,6 +195,10 @@ func (x *gqlExec) visible(id string) (gqlNode, *repo, error) {
 	if !ok || (r != nil && !x.c.tok.canSee(r)) {
 		return gqlNode{}, nil, notResolvable(id)
 	}
+	if r != nil {
+		// A user token's permissions depend on the repo it acts on.
+		x.c.tok = x.c.tok.on(r)
+	}
 	return n, r, nil
 }
 
@@ -633,6 +637,7 @@ func init() {
 			if r == nil || !x.c.tok.canSee(r) {
 				return nil, gqlErrorf("NOT_FOUND", "Could not resolve to a Repository with the name '%s/%s'.", strArg(a, "owner"), strArg(a, "name"))
 			}
+			x.c.tok = x.c.tok.on(r)
 			return gqlNode{"Repository", r}, nil
 		},
 		"node": func(x *gqlExec, _ any, a map[string]any) (any, error) {

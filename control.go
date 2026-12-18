@@ -88,6 +88,11 @@ func (e *Emulator) controlRoutes(mux *http.ServeMux) {
 			WebhookURL    string      `json:"webhook_url"`
 			WebhookSecret string      `json:"webhook_secret"`
 			Events        []string    `json:"events"`
+			ClientID      string      `json:"client_id"`
+			ClientSecret  string      `json:"client_secret"`
+			CallbackURL   string      `json:"callback_url"`
+			SetupURL      string      `json:"setup_url"`
+			SetupOnUpdate bool        `json:"setup_on_update"`
 		}
 		if err := decodeBody(r, &b); err != nil {
 			return 0, nil, err
@@ -95,11 +100,70 @@ func (e *Emulator) controlRoutes(mux *http.ServeMux) {
 		a, err := e.CreateApp(AppOptions{
 			Slug: b.Slug, Permissions: b.Permissions, PrivateKeyPEM: []byte(b.PrivateKey),
 			WebhookURL: b.WebhookURL, WebhookSecret: b.WebhookSecret, Events: b.Events,
+			ClientID: b.ClientID, ClientSecret: b.ClientSecret, CallbackURL: b.CallbackURL, SetupURL: b.SetupURL, SetupOnUpdate: b.SetupOnUpdate,
 		})
 		if err != nil {
 			return 0, nil, err
 		}
-		return http.StatusCreated, obj{"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "private_key": string(a.PrivateKeyPEM)}, nil
+		return http.StatusCreated, obj{"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "client_secret": a.ClientSecret, "private_key": string(a.PrivateKeyPEM)}, nil
+	})
+
+	appID := func(r *http.Request) (int64, error) { return strconv.ParseInt(r.PathValue("id"), 10, 64) }
+
+	h("PUT /_ghemu/apps/{id}/permissions", func(r *http.Request) (int, any, error) {
+		id, err := appID(r)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		var b Permissions
+		if err := decodeBody(r, &b); err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, e.SetAppPermissions(id, b)
+	})
+
+	h("POST /_ghemu/apps/{id}/authorizations", func(r *http.Request) (int, any, error) {
+		id, err := appID(r)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		var b struct {
+			Login string `json:"login"`
+		}
+		if err := decodeBody(r, &b); err != nil {
+			return 0, nil, err
+		}
+		t, err := e.UserToken(id, b.Login)
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusCreated, obj{"access_token": t.AccessToken, "expires_at": ts(t.ExpiresAt), "refresh_token": t.RefreshToken, "refresh_token_expires_at": ts(t.RefreshTokenExpiresAt)}, nil
+	})
+
+	h("DELETE /_ghemu/apps/{id}/authorizations/{login}", func(r *http.Request) (int, any, error) {
+		id, err := appID(r)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		return http.StatusNoContent, nil, e.RevokeAuthorization(id, r.PathValue("login"))
+	})
+
+	h("POST /_ghemu/installations/{id}/accept-permissions", func(r *http.Request) (int, any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return http.StatusNotFound, nil, err
+		}
+		return http.StatusNoContent, nil, e.AcceptPermissions(id)
+	})
+
+	h("PUT /_ghemu/signin", func(r *http.Request) (int, any, error) {
+		var b struct {
+			Login string `json:"login"`
+		}
+		if err := decodeBody(r, &b); err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, e.SignIn(b.Login)
 	})
 
 	h("POST /_ghemu/apps/{id}/installations", func(r *http.Request) (int, any, error) {

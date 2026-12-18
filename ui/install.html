@@ -1,0 +1,27 @@
+{{define "content"}}
+<div class="Box" style="max-width:640px;margin:0 auto">
+ <div class="Box-header"><strong>{{.D.Heading}}</strong> <span class="muted">on {{.D.Account}}</span></div>
+ <form method="post" action="{{.D.Action}}" class="Box-body">
+  {{range .D.Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+  <h3 style="margin-top:0">Repository access</h3>
+  <p><label><input type="radio" name="repository_selection" value="all"{{if .D.All}} checked{{end}}> <strong>All repositories</strong></label><br>
+   <span class="muted">This applies to all current and future repositories owned by {{.D.Account}}.</span></p>
+  <p><label><input type="radio" name="repository_selection" value="selected"{{if not .D.All}} checked{{end}}> <strong>Only select repositories</strong></label></p>
+  <ul style="list-style:none;padding-left:24px">{{range .D.Repos}}
+   <li><label><input type="checkbox" name="repositories" value="{{.Name}}"{{if .Checked}} checked{{end}}> {{$.D.Account}}/{{.Name}}</label></li>{{else}}
+   <li class="muted">{{.D.Account}} has no repositories.</li>{{end}}
+  </ul>
+  {{if .D.Perms}}<h3>Permissions</h3><ul>{{range .D.Perms}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  <button class="btn btn-primary" type="submit">{{.D.Button}}</button>
+ </form>
+</div>
+{{if .D.NewPerms}}
+<div class="Box" style="max-width:640px;margin:16px auto 0">
+ <div class="Box-header"><strong>{{.D.Heading}} is requesting updated permissions</strong></div>
+ <form method="post" action="{{.D.PermsAction}}" class="Box-body">
+  <ul>{{range .D.NewPerms}}<li>{{.}}</li>{{end}}</ul>
+  <button class="btn btn-primary" type="submit">Accept new permissions</button>
+ </form>
+</div>
+{{end}}
+{{end}}

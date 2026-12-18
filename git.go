@@ -440,6 +440,7 @@ func (e *Emulator) serveGit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Repository not found.", http.StatusNotFound)
 		return
 	}
+	tok = tok.on(rp)
 	level := "read"
 	if push {
 		level = "write"

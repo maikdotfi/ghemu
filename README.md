@@ -64,7 +64,8 @@ emu.Deliveries(app.ID)          // and what the receiver answered
 ```
 
 The Go API covers setup (`CreateRepo`, `CreateApp`, `Install`, `Uninstall`, `SetInstallationRepos`,
-`SetCollaborator`, tokens), acting as a
+`SetCollaborator`, tokens), App user authorization (`UserToken`, `RevokeAuthorization`,
+`SetAppPermissions`, `AcceptPermissions`, `SignIn`), acting as a
 human (`As(...)`: issues, labels, comments, PRs, merges, commits), checks and statuses, runs and
 dispatches, and reading state (`Issue`, `Branches`, `ReadFile`, `Events`). All methods are safe for
 concurrent use.
@@ -108,6 +109,12 @@ apps:
     webhook_url: http://127.0.0.1:8080/webhook   # optional: deliver events here
     webhook_secret: s3cret
     events: [issues, pull_request, check_suite]  # optional: default every event ghemu sends
+    client_id: Iv1.amp           # optional OAuth client ID and secret; default random, printed at start
+    client_secret: s3cret
+    callback_url: https://amp.test/auth/callback  # where /login/oauth/authorize sends the code
+    setup_url: https://amp.test/setup             # where installing sends installation_id
+    setup_on_update: false       # also send repo-selection changes to setup_url
+signin: alice                    # who the authorize and install pages act as by default
 tokens:
   - login: alice                 # a personal token, for acting as alice through REST or git
     value: ghp_alice
@@ -120,7 +127,9 @@ Everything else goes through the control API, which has no authentication:
 | Control API, under `/_ghemu` | |
 |---|---|
 | `POST /users`, `POST /repos`, `PUT /repos/{o}/{r}/collaborators/{user}` | setup |
-| `POST /apps` (`webhook_url`, `webhook_secret`, `events`) → `id`, `private_key`; `POST /apps/{id}/installations` | Apps |
+| `POST /apps` (`webhook_url`, `webhook_secret`, `events`, `client_id`, `client_secret`, `callback_url`, `setup_url`, `setup_on_update`) → `id`, `client_id`, `client_secret`, `private_key`; `POST /apps/{id}/installations` | Apps |
+| `POST /apps/{id}/authorizations` (`login`) → `access_token`, `refresh_token`; `DELETE /apps/{id}/authorizations/{login}` | user-to-server tokens without the browser; revoking an authorization |
+| `PUT /apps/{id}/permissions`, `POST /installations/{id}/accept-permissions`; `PUT /signin` (`login`) | the App asking for new permissions and an account accepting them; who the web pages act as |
 | `DELETE /installations/{id}`, `PUT /installations/{id}/repositories` (`repositories`: none for all) | uninstall, change the repo selection |
 | `GET /apps/{id}/deliveries`, `POST /deliveries/wait` | webhook deliveries, and waiting for those queued |
 | `POST /tokens` (`kind`: `personal`, `workflow`, `installation`); `POST /tokens/{t}/expire` | tokens |
@@ -231,6 +240,42 @@ With the App's JWT: `GET /app/hook/config`, `GET /app/hook/deliveries` (newest f
 `per_page` and `cursor`, the next page in `Link`), `GET /app/hook/deliveries/{id}` (with `request` and
 `response`), and `POST /app/hook/deliveries/{id}/attempts`, which redelivers with the same GUID and
 `redelivery: true` and answers `202`.
+
+## App user authorization
+
+An App with a `callback_url` can act as a person, as GitHub Apps do for products like Amp. Nothing is
+secured beyond echoing `state`: no PKCE, no real consent, and the pages have no sign-in. They act as the
+user `?login=` names (remembered in a cookie), else the one `SignIn` or `signin:` picks, else they
+ask.
+
+- `GET /login/oauth/authorize?client_id=...&state=...` shows an Authorize button the first time,
+  then sends the user to the callback URL (or a `redirect_uri` under it) with `code` and `state`.
+- `POST /login/oauth/access_token` takes `client_id`, `client_secret` and either
+  `grant_type=authorization_code` with `code` or `grant_type=refresh_token` with `refresh_token`, as
+  a form, JSON or Basic auth. It answers JSON when `Accept` asks for it, otherwise urlencoded, as
+  GitHub does: a `ghu_` token lasting 8 hours (`expires_in: 28800`) and a single-use `ghr_` refresh
+  token lasting six months. Errors are `200` with `error` (`bad_verification_code`,
+  `bad_refresh_token`, `incorrect_client_credentials`).
+- A `ghu_` token acts as the user. It reaches a repo only when an installation of the App covers the
+  repo and the user can see it (a collaborator, or the repo is public; org membership is not
+  modelled). On that repo it has the installation's permissions capped by the user's role: `read`
+  reads, `triage` also writes issues and PRs, `write` and `maintain` write. REST, GraphQL and git
+  enforce this.
+- With that token: `GET /user`, `GET /user/installations` (those the user reaches, with
+  `total_count`), and `GET /user/installations/{id}/repositories` (with the user's `permissions` on
+  each).
+- `/apps/{slug}/installations/new` (and `select_target`) picks an account (the user or any org),
+  then all or selected repos, installs the App, and sends the user to the setup URL with
+  `installation_id`, `setup_action=install` and `state`. `/settings/installations/{id}` changes the
+  repo selection (to the setup URL with `setup_action=update` when `setup_on_update` is set) and
+  accepts new permissions.
+- Revoking (`RevokeAuthorization`, or `DELETE /_ghemu/apps/{id}/authorizations/{login}`) makes the
+  user's tokens `401`, voids their refresh tokens and codes, and sends the App
+  `github_app_authorization.revoked`. After `SetAppPermissions`, installations keep their permissions
+  until `AcceptPermissions` or the settings page accepts the new ones, which sends
+  `installation.new_permissions_accepted`.
+
+The device flow is not emulated.
 
 ## The gh CLI
 

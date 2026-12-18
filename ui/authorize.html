@@ -1,0 +1,15 @@
+{{define "content"}}
+<div class="Box" style="max-width:560px;margin:0 auto">
+ <div class="Box-header"><strong>Authorize {{.D.App}}</strong></div>
+ <div class="Box-body">
+  <p><strong>{{.D.App}}</strong> wants to act on your behalf as <strong>{{.D.User}}</strong>, on the repositories it is installed on that you can reach.</p>
+  {{if .D.Perms}}<ul>{{range .D.Perms}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  <form method="post" action="/login/oauth/authorize">
+   {{range .D.Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+   <input type="hidden" name="login" value="{{.D.User}}">
+   <button class="btn btn-primary" type="submit">Authorize {{.D.App}}</button>
+  </form>
+  <p class="muted">Authorizing will redirect to <span class="mono">{{.D.Redirect}}</span></p>
+ </div>
+</div>
+{{end}}

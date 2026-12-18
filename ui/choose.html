@@ -1,0 +1,8 @@
+{{define "content"}}
+<div class="Box" style="max-width:560px;margin:0 auto">
+ <div class="Box-header"><strong>{{.D.Heading}}</strong></div>
+ <div class="Box-body">{{.D.Lead}}</div>
+ {{range .D.Choices}}<div class="Box-row"><a href="{{.URL}}"><strong>{{.Label}}</strong></a>{{if .Note}} <span class="muted">{{.Note}}</span>{{end}}</div>
+ {{else}}<div class="Box-row muted">Nobody to pick yet.</div>{{end}}
+</div>
+{{end}}

@@ -23,6 +23,7 @@ type app struct {
 	slug      string
 	name      string
 	clientID  string
+	secret    string
 	pub       *rsa.PublicKey
 	perms     Permissions
 	bot       *user
@@ -34,6 +35,14 @@ type app struct {
 	hookID     int64
 	events     []string // nil: every event ghemu sends
 	deliveries []*hookDelivery
+
+	callbackURL   string
+	setupURL      string
+	setupOnUpdate bool
+	installs      map[int64]*installation  // the App's installations, by id
+	auths         map[string]*user         // users who authorized the App, by lower-case login
+	codes         map[string]*oauthCode    // OAuth codes not exchanged yet
+	refresh       map[string]*refreshToken // refresh tokens not used yet
 }
 
 type installation struct {
@@ -66,6 +75,7 @@ const (
 	installationToken tokenKind = iota
 	workflowToken
 	personalToken
+	userToken // a GitHub App user-to-server token (ghu_)
 )
 
 type token struct {
@@ -80,9 +90,13 @@ type token struct {
 	install  *installation
 	repos    map[string]bool // lower-case full names; nil means no limit beyond the installation
 	runID    int64
+	app      *app // a user token's App
 }
 
 func (t *token) canSee(r *repo) bool {
+	if t.kind == userToken {
+		return t.installFor(r) != nil && userRole(t.user, r) != ""
+	}
 	if t.install != nil && !t.install.covers(r) {
 		return false
 	}
@@ -105,6 +119,18 @@ type AppOptions struct {
 	// on, POSTed as GitHub does, signed with WebhookSecret.
 	WebhookURL    string
 	WebhookSecret string
+	// ClientID is the App's OAuth client ID. Empty means a new random one.
+	ClientID string
+	// ClientSecret is the App's OAuth client secret. Empty means a new
+	// random one.
+	ClientSecret string
+	// CallbackURL is where GET /login/oauth/authorize sends the user back
+	// with a code. SetupURL is where installing the App sends them, with
+	// installation_id and setup_action=install; with SetupOnUpdate, changing
+	// an installation's repos does too, with setup_action=update.
+	CallbackURL   string
+	SetupURL      string
+	SetupOnUpdate bool
 	// Events are the events the App subscribes to, such as "issues" and
 	// "check_suite". Nil means every event ghemu sends. installation and
 	// installation_repositories always go to the App.
@@ -116,6 +142,8 @@ type App struct {
 	ID       int64
 	Slug     string
 	ClientID string
+	// ClientSecret is the App's OAuth client secret.
+	ClientSecret string
 	// PrivateKeyPEM is the App's private key, PKCS#1, as GitHub hands it out.
 	PrivateKeyPEM []byte
 }
@@ -162,13 +190,33 @@ func (e *Emulator) CreateApp(opts AppOptions) (App, error) {
 		hookURL:    opts.WebhookURL,
 		hookSecret: opts.WebhookSecret,
 		events:     slices.Clone(opts.Events),
+
+		callbackURL:   opts.CallbackURL,
+		setupURL:      opts.SetupURL,
+		setupOnUpdate: opts.SetupOnUpdate,
+		installs:      map[int64]*installation{},
+		auths:         map[string]*user{},
+		codes:         map[string]*oauthCode{},
+		refresh:       map[string]*refreshToken{},
 	}
 	if a.hookURL != "" {
 		a.hookID = e.newID()
 	}
 	a.clientID = "Iv1." + e.randString(16)
+	if opts.ClientID != "" {
+		a.clientID = opts.ClientID
+	}
+	for _, x := range e.apps {
+		if x.clientID == a.clientID {
+			return App{}, fmt.Errorf("ghemu: an App has client ID %q", a.clientID)
+		}
+	}
+	a.secret = opts.ClientSecret
+	if a.secret == "" {
+		a.secret = e.randString(40)
+	}
 	e.apps[a.id] = a
-	return App{ID: a.id, Slug: a.slug, ClientID: a.clientID, PrivateKeyPEM: keyPEM}, nil
+	return App{ID: a.id, Slug: a.slug, ClientID: a.clientID, ClientSecret: a.secret, PrivateKeyPEM: keyPEM}, nil
 }
 
 // ParsePrivateKey reads an RSA private key in PEM, PKCS#1 or PKCS#8.
@@ -218,6 +266,7 @@ func (e *Emulator) Install(appID int64, account string, repos ...string) (int64,
 		}
 	}
 	e.installs[in.id] = in
+	a.installs[in.id] = in
 	e.installationEvent(in, "created", e.installedRepos(in))
 	return in.id, nil
 }
@@ -289,6 +338,7 @@ func (e *Emulator) Uninstall(installationID int64) error {
 	}
 	repos := e.installedRepos(in)
 	delete(e.installs, installationID)
+	delete(in.app.installs, installationID)
 	now := e.clock.Now()
 	for _, t := range e.tokens {
 		if t.install == in {

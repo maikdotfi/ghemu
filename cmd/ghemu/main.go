@@ -85,7 +85,13 @@ type setup struct {
 		WebhookURL    string            `yaml:"webhook_url"`
 		WebhookSecret string            `yaml:"webhook_secret"`
 		Events        []string          `yaml:"events"`
+		ClientID      string            `yaml:"client_id"`
+		ClientSecret  string            `yaml:"client_secret"`
+		CallbackURL   string            `yaml:"callback_url"`
+		SetupURL      string            `yaml:"setup_url"`
+		SetupOnUpdate bool              `yaml:"setup_on_update"`
 	} `yaml:"apps"`
+	SignIn string `yaml:"signin"`
 	Tokens []struct {
 		Login string `yaml:"login"`
 		Value string `yaml:"value"`
@@ -283,7 +289,8 @@ func applySetup(emu *ghemu.Emulator, path string) error {
 		fmt.Printf("repo %s: %s\n", r.Name, emu.CloneURL(r.Name))
 	}
 	for _, a := range s.Apps {
-		opts := ghemu.AppOptions{Slug: a.Slug, Permissions: a.Permissions, WebhookURL: a.WebhookURL, WebhookSecret: a.WebhookSecret, Events: a.Events}
+		opts := ghemu.AppOptions{Slug: a.Slug, Permissions: a.Permissions, WebhookURL: a.WebhookURL, WebhookSecret: a.WebhookSecret, Events: a.Events,
+			ClientID: a.ClientID, ClientSecret: a.ClientSecret, CallbackURL: a.CallbackURL, SetupURL: a.SetupURL, SetupOnUpdate: a.SetupOnUpdate}
 		keyPath := rel(a.KeyFile)
 		if keyPath != "" {
 			if k, err := os.ReadFile(keyPath); err == nil {
@@ -301,7 +308,7 @@ func applySetup(emu *ghemu.Emulator, path string) error {
 				return err
 			}
 		}
-		fmt.Printf("app %s: SOFA_GITHUB_APP_ID=%d", app.Slug, app.ID)
+		fmt.Printf("app %s: SOFA_GITHUB_APP_ID=%d client_id %s client_secret %s", app.Slug, app.ID, app.ClientID, app.ClientSecret)
 		if keyPath != "" {
 			fmt.Printf(" key %s", keyPath)
 		}
@@ -332,6 +339,11 @@ func applySetup(emu *ghemu.Emulator, path string) error {
 				return err
 			}
 			fmt.Printf("  installed on %s: installation %d\n", acct, id)
+		}
+	}
+	if s.SignIn != "" {
+		if err := emu.SignIn(s.SignIn); err != nil {
+			return err
 		}
 	}
 	for _, t := range s.Tokens {

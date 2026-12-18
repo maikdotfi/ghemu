@@ -30,14 +30,15 @@ import (
 const hookTimeout = 10 * time.Second
 
 // webhookEvents are the events ghemu sends, what an App with no Events
-// subscribes to. installation and installation_repositories go to every App.
+// subscribes to. installation, installation_repositories and
+// github_app_authorization go to every App.
 var webhookEvents = []string{
 	"check_run", "check_suite", "issue_comment", "issues", "pull_request",
 	"repository_dispatch", "status", "workflow_dispatch", "workflow_run",
 }
 
 func (a *app) subscribes(event string) bool {
-	if event == "installation" || event == "installation_repositories" {
+	if event == "installation" || event == "installation_repositories" || event == "github_app_authorization" {
 		return true
 	}
 	if a.events == nil {
@@ -113,7 +114,13 @@ func (e *Emulator) deliverEvent(r *repo, ev Event) {
 // deliver sends one event to in's App, with the delivery faults. payload is
 // the event's payload without the installation. e.mu must be held.
 func (e *Emulator) deliver(in *installation, repoID int64, event, action string, payload []byte) {
-	a := in.app
+	e.deliverTo(in.app, in.id, repoID, event, action, payload)
+}
+
+// deliverTo sends one event to a's webhook, with the delivery faults. An
+// installID of 0 means the event is about no installation, such as
+// github_app_authorization. e.mu must be held.
+func (e *Emulator) deliverTo(a *app, installID, repoID int64, event, action string, payload []byte) {
 	if a.hookURL == "" {
 		return
 	}
@@ -123,11 +130,11 @@ func (e *Emulator) deliver(in *installation, repoID int64, event, action string,
 	if dec.Decode(&p) != nil {
 		return
 	}
-	if _, ok := p["installation"]; !ok {
-		p["installation"] = obj{"id": in.id, "node_id": nodeID("II", in.id)}
+	if _, ok := p["installation"]; !ok && installID != 0 {
+		p["installation"] = obj{"id": installID, "node_id": nodeID("II", installID)}
 	}
 	body, _ := json.Marshal(p)
-	d := &hookDelivery{guid: e.newGUID(), app: a, installID: in.id, repoID: repoID, event: event, action: action, body: body}
+	d := &hookDelivery{guid: e.newGUID(), app: a, installID: installID, repoID: repoID, event: event, action: action, body: body}
 	what := fmt.Sprintf("%s delivery %s to %s", strings.TrimSuffix(event+"."+action, "."), d.guid, a.slug)
 	f := e.opts.Faults
 	switch {

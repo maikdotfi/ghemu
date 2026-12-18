@@ -27,6 +27,8 @@ func (e *Emulator) Handler() http.Handler {
 	e.controlRoutes(ctl)
 	ui := http.NewServeMux()
 	e.uiRoutes(ui)
+	oauth := http.NewServeMux()
+	e.oauthRoutes(oauth)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := e.apiHost(r.Host); ok {
 			if r.URL.Path == "/graphql" && r.Method == http.MethodPost {
@@ -49,6 +51,8 @@ func (e *Emulator) Handler() http.Handler {
 			ctl.ServeHTTP(w, r)
 		case strings.HasPrefix(p, "/avatars/u/"):
 			e.uiAvatar(w, r)
+		case isOAuthPath(p):
+			oauth.ServeHTTP(w, r)
 		case gitPath.MatchString(p):
 			e.serveGit(w, r)
 		default:
@@ -170,6 +174,9 @@ func (e *Emulator) serve(c *call, o routeOpts, h handlerFunc) (int, any, *Error)
 			return 0, nil, errNotFound
 		}
 		c.repo = r
+		if c.tok != nil {
+			c.tok = c.tok.on(r)
+		}
 	}
 	if err := e.apiFault(c); err != nil {
 		return 0, nil, err
@@ -307,6 +314,8 @@ func (e *Emulator) routes(mux *http.ServeMux) {
 	e.handle(mux, "POST /app/installations/{id}/access_tokens", jwt, e.createAccessToken)
 	e.handle(mux, "GET /app/installations", jwt, e.listInstallations)
 	e.handle(mux, "GET /installation/repositories", tok, e.installationRepos)
+	e.handle(mux, "GET /user/installations", tok, e.userInstallations)
+	e.handle(mux, "GET /user/installations/{id}/repositories", tok, e.userInstallationRepos)
 	e.handle(mux, "GET /app/hook/config", jwt, e.hookConfig)
 	e.handle(mux, "GET /app/hook/deliveries", jwt, e.listDeliveries)
 	e.handle(mux, "GET /app/hook/deliveries/{id}", jwt, e.getDelivery)

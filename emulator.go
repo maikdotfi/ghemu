@@ -92,6 +92,7 @@ type Emulator struct {
 	tokens    map[string]*token
 	events    []Event
 	workflows map[string]int64 // "owner/name:path" → workflow id
+	signedIn  string           // who the web UI acts as when the request doesn't say
 
 	sched  *mrand.Rand     // the seeded scheduler: delays and faults
 	guids  *mrand.Rand     // X-GitHub-Delivery GUIDs
