@@ -222,7 +222,7 @@ func TestMergeQueue(t *testing.T) {
 	main0 := branches["main"]
 
 	seq := lastSeq(w)
-	d := w.gql(`mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { position state headCommit { oid } pullRequest { number } } } }`,
+	d := w.gql(`mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { position state headCommit { oid } pullRequest { number isInMergeQueue isMergeQueueEnabled } } } }`,
 		map[string]any{"id": prNodeID(w, pr1)})
 	entry := dig(d, "enqueuePullRequest", "mergeQueueEntry")
 	if dig(entry, "position") != 1.0 || dig(entry, "state") != "AWAITING_CHECKS" || dig(entry, "pullRequest", "number") != float64(pr1) {
